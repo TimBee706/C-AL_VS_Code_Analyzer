@@ -50,6 +50,12 @@
         "category": "C/AL"
       },
       {
+        "command": "calWorkbench.openOverview",
+        "title": "%command.openOverview%",
+        "category": "C/AL",
+        "icon": "$(dashboard)"
+      },
+      {
         "command": "calWorkbench.createSymbolPackages",
         "title": "%command.createSymbolPackages%",
         "category": "C/AL"
@@ -62,6 +68,28 @@
       {
         "command": "calWorkbench.showSymbolStatus",
         "title": "%command.showSymbolStatus%",
+        "category": "C/AL"
+      },
+      {
+        "command": "calWorkbench.checkProject",
+        "title": "%command.checkProject%",
+        "category": "C/AL",
+        "icon": "$(check)"
+      },
+      {
+        "command": "calWorkbench.buildProject",
+        "title": "%command.buildProject%",
+        "category": "C/AL",
+        "icon": "$(package)"
+      },
+      {
+        "command": "calWorkbench.rebuildProject",
+        "title": "%command.rebuildProject%",
+        "category": "C/AL"
+      },
+      {
+        "command": "calWorkbench.openBuildReport",
+        "title": "%command.openBuildReport%",
         "category": "C/AL"
       },
       {
@@ -78,6 +106,11 @@
         "command": "calWorkbench.openRuleset",
         "title": "%command.openRuleset%",
         "category": "C/AL"
+      },
+      {
+        "command": "calWorkbench.configureDefaultBuildTask",
+        "title": "%command.configureDefaultBuildTask%",
+        "category": "C/AL"
       }
     ],
     "configuration": {
@@ -89,6 +122,11 @@
           "minimum": 0,
           "maximum": 5000,
           "description": "%config.debounce%"
+        },
+        "calWorkbench.statusBar.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.statusBar%"
         }
       }
     },
@@ -113,7 +151,8 @@
             "type": "string",
             "enum": [
               "check",
-              "build"
+              "build",
+              "rebuild"
             ],
             "description": "%task.command%"
           },
@@ -147,7 +186,43 @@
           "message": 6
         }
       }
-    ]
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "calWorkbench.setupProject",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "command": "calWorkbench.createSymbolPackages",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "command": "calWorkbench.rebuildSymbolPackages",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "command": "calWorkbench.buildProject",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "command": "calWorkbench.rebuildProject",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "command": "calWorkbench.configureAnalyzers",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "command": "calWorkbench.configureRule",
+          "when": "isWorkspaceTrusted"
+        },
+        {
+          "command": "calWorkbench.configureDefaultBuildTask",
+          "when": "isWorkspaceTrusted"
+        }
+      ]
+    }
   },
   "scripts": {
     "bundle": "node esbuild.mjs",

@@ -8,7 +8,14 @@
   "command.configureAnalyzers": "Configure Analyzers",
   "command.configureRule": "Configure Rule",
   "command.openRuleset": "Open Ruleset",
-  "task.command": "check: analyse only; build: also write symbol packages and the build report.",
+  "task.command": "check: analyse only; build: also write symbol packages and the build report; rebuild: delete tool-owned output first, then build.",
   "task.warningsAsErrors": "Fail the task on warnings (rule severities stay unchanged).",
-  "task.strictCoverage": "Fail the task when coverage is partial."
+  "task.strictCoverage": "Fail the task when coverage is partial.",
+  "command.openOverview": "Open project overview",
+  "command.checkProject": "Check project",
+  "command.buildProject": "Build project",
+  "command.rebuildProject": "Rebuild project completely",
+  "command.openBuildReport": "Open build report",
+  "command.configureDefaultBuildTask": "Use calcheck as default build task",
+  "config.statusBar": "Show the C/AL project state (profile, limitations) in the status bar."
 }

@@ -73,4 +73,19 @@ exports.run = async function run() {
   await vscode.workspace.applyEdit(edit);
   await waitFor('diagnostic cleared', () => errorsOf().length === 0);
   step('fix clears the diagnostic');
+
+  // 5. S09: calcheck tasks (check, build, rebuild) and F1 commands of UX-001 are registered
+  const tasks = await vscode.tasks.fetchTasks({ type: 'calcheck' });
+  assert.deepEqual(tasks.map((x) => x.definition.command).sort(), ['build', 'check', 'rebuild']);
+  const commands = await vscode.commands.getCommands(true);
+  for (const c of ['setupProject', 'openOverview', 'createSymbolPackages', 'rebuildSymbolPackages', 'showSymbolStatus', 'checkProject', 'buildProject', 'rebuildProject', 'openBuildReport', 'configureAnalyzers', 'configureRule', 'openRuleset'])
+    assert.ok(commands.includes(`calWorkbench.${c}`), c);
+  step('tasks and commands registered');
+
+  // 6. S09: the project overview opens as a webview
+  await vscode.commands.executeCommand('calWorkbench.openOverview');
+  await waitFor('overview tab', () =>
+    vscode.window.tabGroups.all.flatMap((g) => g.tabs).find((tab) => tab.input instanceof vscode.TabInputWebview && tab.input.viewType.includes('calWorkbench.overview')),
+  );
+  step('project overview opened');
 };

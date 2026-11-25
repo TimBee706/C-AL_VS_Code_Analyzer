@@ -8,7 +8,14 @@
   "command.configureAnalyzers": "Analyzer konfigurieren",
   "command.configureRule": "Regel konfigurieren",
   "command.openRuleset": "Ruleset öffnen",
-  "task.command": "check: nur analysieren; build: zusätzlich Symbolpakete und Buildbericht schreiben.",
+  "task.command": "check: nur analysieren; build: zusätzlich Symbolpakete und Buildbericht schreiben; rebuild: vorher werkzeugeigene Ausgaben löschen, dann bauen.",
   "task.warningsAsErrors": "Task bei Warnungen fehlschlagen lassen (Regelschweregrade bleiben unverändert).",
-  "task.strictCoverage": "Task bei unvollständiger Abdeckung fehlschlagen lassen."
+  "task.strictCoverage": "Task bei unvollständiger Abdeckung fehlschlagen lassen.",
+  "command.openOverview": "Projektübersicht öffnen",
+  "command.checkProject": "Projekt prüfen",
+  "command.buildProject": "Projekt bauen",
+  "command.rebuildProject": "Projekt vollständig neu bauen",
+  "command.openBuildReport": "Buildbericht öffnen",
+  "command.configureDefaultBuildTask": "calcheck als Standard-Buildtask verwenden",
+  "config.statusBar": "Projektzustand (Profil, Einschränkungen) in der Statusleiste anzeigen."
 }

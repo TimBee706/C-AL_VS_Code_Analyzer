@@ -17,6 +17,7 @@ import {
   PackageLockedError,
   PackagePolicyError,
   PROFILES,
+  projectOverview,
   KNOWN_ANALYZERS,
   PRESETS,
   removeToolOwnedDirectory,
@@ -26,7 +27,8 @@ import {
   RuleInfo,
   symbolPackageStatus,
 } from '@cal-workbench/core';
-
+import { limitationText, OVERVIEW_ACTIONS, OverviewAction, renderOverview, WRITING_ACTIONS } from './overview-html';
+import { planDefaultBuildTask } from './tasks-json';
 
 let client: LanguageClient | undefined;
 let output: vscode.LogOutputChannel;
@@ -212,6 +214,7 @@ async function setupProject(): Promise<void> {
   }
   output.appendLine(`[setup] created ${configPath} (profile ${profile.id}, roots: ${config.sources.include.join(', ')})`);
   await startClient();
+  refreshUi();
   const build = t('Create symbol packages');
   const next = await vscode.window.showInformationMessage(t('C/AL project set up. Close and reopen already open export files so they use CP850.'), build);
   if (next === build) await vscode.commands.executeCommand('calWorkbench.createSymbolPackages');
@@ -464,7 +467,7 @@ async function openRuleset(): Promise<void> {
 
 interface CalcheckTaskDefinition extends vscode.TaskDefinition {
   type: 'calcheck';
-  command: 'check' | 'build';
+  command: 'check' | 'build' | 'rebuild';
   warningsAsErrors?: boolean;
   strictCoverage?: boolean;
 }
@@ -492,7 +495,13 @@ function calcheckTask(def: CalcheckTaskDefinition, folder: vscode.WorkspaceFolde
             const gate = { warningsAsErrors: def.warningsAsErrors, strictCoverage: def.strictCoverage };
             let result;
             let exitCode;
-            if (def.command === 'build') {
+            if (def.command === 'build' || def.command === 'rebuild') {
+              if (def.command === 'rebuild') {
+                // only tool-owned, marked output directories are removed (CLI-003)
+                removeToolOwnedDirectory(root, loaded.config.packages.directory);
+                removeToolOwnedDirectory(root, loaded.config.build.directory);
+                out(t('Removed tool-owned output ({0}, {1}).', loaded.config.packages.directory, loaded.config.build.directory));
+              }
               const { analysis, written } = await createSymbolPackages(root, { loaded, signal: controller.signal });
               ({ result, exitCode } = toBuildResult('build', analysis, gate, { packagesStatus: written.manifest.status === 'complete' ? 'complete' : 'partial', packagesDirectory: path.relative(root, written.directory) }));
               result.artifacts.reportPath = path.relative(root, writeBuildReport(root, loaded, result));
@@ -516,7 +525,7 @@ function calcheckTask(def: CalcheckTaskDefinition, folder: vscode.WorkspaceFolde
     return pty;
   });
   const task = new vscode.Task(def, folder, `${def.command}`, 'calcheck', exec, '$calcheck');
-  task.group = def.command === 'build' ? vscode.TaskGroup.Build : undefined;
+  task.group = def.command === 'check' ? undefined : vscode.TaskGroup.Build;
   task.presentationOptions = { reveal: vscode.TaskRevealKind.Silent, clear: true };
   return task;
 }
@@ -531,10 +540,227 @@ function registerTaskProvider(): vscode.Disposable {
       const def = task.definition as CalcheckTaskDefinition;
       const folder = task.scope && typeof task.scope === 'object' ? (task.scope as vscode.WorkspaceFolder) : vscode.workspace.workspaceFolders?.[0];
       // build writes files: not in untrusted workspaces
-      const allowed = def.command === 'check' || (def.command === 'build' && vscode.workspace.isTrusted);
+      const allowed = def.command === 'check' || vscode.workspace.isTrusted;
       return folder && allowed ? calcheckTask(def, folder) : undefined;
     },
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Project commands (UX-001, UX-011): check, build, rebuild run as calcheck tasks in the task
+// terminal, with progress and cancellation; the result is summarised once, never per keystroke.
+
+const lastRuns = new Map<string, { command: string; at: string; exitCode: number | undefined }>();
+const running = new Set<string>();
+
+async function runProjectTask(command: 'check' | 'build' | 'rebuild'): Promise<number | undefined> {
+  if (command !== 'check' && !vscode.workspace.isTrusted) {
+    void vscode.window.showWarningMessage(t('Building writes files and is disabled in untrusted workspaces. "C/AL: Check project" is available.'));
+    return undefined;
+  }
+  const root = await pickProjectRoot(true);
+  if (!root) return undefined;
+  const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root));
+  if (!folder) return undefined;
+  if (running.has(root)) {
+    void vscode.window.showInformationMessage(t('A C/AL run is already active for this project.'));
+    return undefined;
+  }
+  if (command === 'rebuild') {
+    const loaded = loadConfig(root);
+    const go = t('Rebuild');
+    const choice = await vscode.window.showWarningMessage(
+      t('Rebuild the project completely?'),
+      { modal: true, detail: t('Deletes only the tool-owned folders {0} and {1}, then builds again. Source files are never changed.', loaded.config.packages.directory, loaded.config.build.directory) },
+      go,
+    );
+    if (choice !== go) return undefined;
+  }
+  if (command !== 'check' && !(await offerSaveDirty())) return undefined;
+  running.add(root);
+  try {
+    const task = calcheckTask({ type: 'calcheck', command }, folder);
+    const exitCode = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: command === 'check' ? t('C/AL: Checking project') : t('C/AL: Building project'), cancellable: true },
+      async (_progress, token) => {
+        const execution = await vscode.tasks.executeTask(task);
+        return new Promise<number | undefined>((resolve) => {
+          const done = vscode.tasks.onDidEndTaskProcess((e) => {
+            if (e.execution !== execution) return;
+            done.dispose();
+            resolve(e.exitCode);
+          });
+          token.onCancellationRequested(() => execution.terminate());
+        });
+      },
+    );
+    const what = command === 'check' ? t('Check') : command === 'build' ? t('Build') : t('Rebuild');
+    lastRuns.set(root, { command, at: new Date().toLocaleString(vscode.env.language), exitCode });
+    output.info(`[${command}] ${root}: exit ${exitCode}`);
+    refreshUi();
+    const problems = t('Show problems');
+    const report = t('Open build report');
+    const actions = command === 'check' ? [problems] : [problems, report];
+    let choice: string | undefined;
+    if (exitCode === 0) choice = await vscode.window.showInformationMessage(t('C/AL: {0} passed (local static analysis).', what), ...actions);
+    else if (exitCode === 1) choice = await vscode.window.showWarningMessage(t('C/AL: {0} found errors.', what), ...actions);
+    else if (exitCode === 4 || exitCode === undefined) void vscode.window.showInformationMessage(t('C/AL: {0} cancelled. Previous results remain in effect.', what));
+    else choice = await vscode.window.showErrorMessage(t('C/AL: {0} could not run: see the task terminal for the cause (configuration, ruleset or file access).', what), t('Open calconfig.json'));
+    if (choice === problems) await vscode.commands.executeCommand('workbench.actions.view.problems');
+    else if (choice === report) await openBuildReport(root);
+    else if (choice === t('Open calconfig.json')) await vscode.window.showTextDocument(vscode.Uri.file(path.join(root, CONFIG_FILE)));
+    return exitCode;
+  } finally {
+    running.delete(root);
+  }
+}
+
+async function openBuildReport(rootArg?: string): Promise<void> {
+  const root = rootArg ?? (await pickProjectRoot(true));
+  if (!root) return;
+  const file = path.join(root, loadConfig(root).config.build.directory, 'report.json');
+  if (existsSync(file)) {
+    await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true });
+    return;
+  }
+  const build = t('Build project');
+  if ((await vscode.window.showInformationMessage(t('No build report yet. It is written by "C/AL: Build project".'), build)) === build) await runProjectTask('build');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Default build task (UX-012): preview and consent; existing tasks and their default stay.
+
+async function configureDefaultBuildTask(): Promise<void> {
+  if (!vscode.workspace.isTrusted) {
+    void vscode.window.showWarningMessage(t('Changing tasks.json is disabled in untrusted workspaces.'));
+    return;
+  }
+  const root = await pickProjectRoot(true);
+  if (!root) return;
+  const file = path.join(root, '.vscode', 'tasks.json');
+  const existing = existsSync(file) ? readFileSync(file, 'utf8') : undefined;
+  const plan = planDefaultBuildTask(existing);
+  if (plan.status === 'already-present') {
+    void vscode.window.showInformationMessage(t('tasks.json already contains the calcheck build task.'));
+    return;
+  }
+  if (plan.status === 'unparsable') {
+    void vscode.window.showErrorMessage(t('tasks.json cannot be read ({0}) and is not changed.', plan.reason));
+    return;
+  }
+  const note =
+    plan.status === 'add-not-default'
+      ? t('Your default build task "{0}" stays the default; calcheck: build is added to the build group.', plan.existingDefault ?? '')
+      : t('calcheck: build becomes the default build task (Ctrl+Shift+B).');
+  const doc = await vscode.workspace.openTextDocument({ language: 'jsonc', content: `// ${t('Preview — nothing has been written yet.')}\n// ${t('File')}: ${file}\n// ${note}\n${plan.text}` });
+  await vscode.window.showTextDocument(doc, { preview: true });
+  const write = existing === undefined ? t('Create') : t('Add task');
+  const choice = await vscode.window.showInformationMessage(note, { modal: true, detail: t('Existing tasks, comments and settings in tasks.json are kept.') }, write);
+  if (choice !== write) return;
+  mkdirSync(path.dirname(file), { recursive: true });
+  if (existing !== undefined && readFileSync(file, 'utf8') !== existing) {
+    void vscode.window.showWarningMessage(t('tasks.json changed in the meantime; nothing was written. Please try again.'));
+    return;
+  }
+  writeFileSync(file, plan.text, existing === undefined ? { flag: 'wx' } : undefined);
+  output.info(`[tasks] ${plan.status}: ${file}`);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Project overview (UX-010) and status bar
+
+let overviewPanel: vscode.WebviewPanel | undefined;
+let overviewRoot: string | undefined;
+let statusItem: vscode.StatusBarItem | undefined;
+
+function nonce(): string {
+  let s = '';
+  for (let i = 0; i < 32; i++) s += 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'.charAt(Math.floor(Math.random() * 62));
+  return s;
+}
+
+function renderPanel(): void {
+  if (!overviewPanel || !overviewRoot) return;
+  try {
+    const ov = projectOverview(overviewRoot, { trusted: vscode.workspace.isTrusted });
+    const last = lastRuns.get(overviewRoot);
+    overviewPanel.webview.html = renderOverview(ov, {
+      t,
+      trusted: vscode.workspace.isTrusted,
+      nonce: nonce(),
+      cspSource: overviewPanel.webview.cspSource,
+      language: vscode.env.language,
+      lastCheck: last ? { at: last.at, exitCode: last.exitCode } : undefined,
+    });
+  } catch (e) {
+    output.error(`[overview] ${(e as Error).stack ?? e}`);
+  }
+}
+
+async function openOverview(): Promise<void> {
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  const root = projectRoots().length ? await pickProjectRoot(true) : folders.length === 1 ? folders[0].uri.fsPath : await pickProjectRoot(false);
+  if (!root) return;
+  overviewRoot = root;
+  if (overviewPanel) overviewPanel.reveal();
+  else {
+    overviewPanel = vscode.window.createWebviewPanel('calWorkbench.overview', t('C/AL project overview'), vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
+    overviewPanel.onDidDispose(() => (overviewPanel = undefined));
+    overviewPanel.webview.onDidReceiveMessage((m: { command?: string; arg?: string }) => void handleOverviewMessage(m));
+  }
+  renderPanel();
+}
+
+async function handleOverviewMessage(m: { command?: string; arg?: string }): Promise<void> {
+  const action = OVERVIEW_ACTIONS.find((a) => a === m.command) as OverviewAction | undefined;
+  if (!action || !overviewRoot) return; // only known commands, never arbitrary ones
+  if (!vscode.workspace.isTrusted && WRITING_ACTIONS.has(action)) return;
+  if (action === 'calWorkbench.refreshOverview') return renderPanel();
+  if (action === 'calWorkbench.openConfig') {
+    const rel = typeof m.arg === 'string' && m.arg ? m.arg : CONFIG_FILE;
+    const file = path.resolve(overviewRoot, rel);
+    const inside = path.relative(overviewRoot, file);
+    if (inside.startsWith('..') || path.isAbsolute(inside) || !existsSync(file)) return;
+    await vscode.window.showTextDocument(vscode.Uri.file(file));
+    return;
+  }
+  await vscode.commands.executeCommand(action);
+}
+
+function updateStatusBar(): void {
+  if (!statusItem) return;
+  const roots = projectRoots();
+  if (!vscode.workspace.getConfiguration('calWorkbench').get<boolean>('statusBar.enabled', true) || roots.length === 0) {
+    statusItem.hide();
+    return;
+  }
+  try {
+    const overviews = roots.map((r) => projectOverview(r, { trusted: vscode.workspace.isTrusted }));
+    const limited = overviews.filter((o) => o.limitations.length);
+    const label = overviews.length === 1 ? overviews[0].profile.id ?? t('no profile') : t('{0} projects', overviews.length);
+    statusItem.text = `${limited.length ? '$(warning)' : '$(check)'} C/AL ${label}`;
+    const tip = new vscode.MarkdownString(undefined, true);
+    for (const o of overviews) {
+      tip.appendMarkdown(`**${path.basename(o.root)}** · ${o.profile.id ?? t('no profile')} · ${t('Symbol packages: {0}.', o.packages.status)}\n\n`);
+      for (const l of o.limitations) tip.appendMarkdown(`$(warning) ${limitationText(l, o, t)}\n\n`);
+    }
+    tip.appendMarkdown(t('Click to open the project overview.'));
+    statusItem.tooltip = tip;
+    statusItem.accessibilityInformation = { label: limited.length ? t('C/AL: analysis is limited') : t('C/AL: project ready') };
+    statusItem.show();
+  } catch (e) {
+    output.error(`[status] ${(e as Error).message}`);
+  }
+}
+
+let refreshTimer: NodeJS.Timeout | undefined;
+function refreshUi(): void {
+  if (refreshTimer) clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => {
+    refreshTimer = undefined;
+    updateStatusBar();
+    renderPanel();
+  }, 200);
 }
 
 async function startClient(): Promise<void> {
@@ -564,6 +790,14 @@ async function startClient(): Promise<void> {
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   output = vscode.window.createOutputChannel('C/AL', { log: true });
+  statusItem = vscode.window.createStatusBarItem('calWorkbench.status', vscode.StatusBarAlignment.Left, 10);
+  statusItem.name = 'C/AL Workbench';
+  statusItem.command = 'calWorkbench.openOverview';
+  const watcher = vscode.workspace.createFileSystemWatcher(`**/{${CONFIG_FILE},*.ruleset.json,manifest.json,report.json}`);
+  watcher.onDidChange(refreshUi);
+  watcher.onDidCreate(refreshUi);
+  watcher.onDidDelete(refreshUi);
+  context.subscriptions.push(watcher);
   context.subscriptions.push(
     output,
     vscode.commands.registerCommand('calWorkbench.setupProject', setupProject),
@@ -573,11 +807,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('calWorkbench.configureRule', (id?: string) => configureRule(typeof id === 'string' ? id : undefined)),
     vscode.commands.registerCommand('calWorkbench.configureAnalyzers', configureAnalyzers),
     vscode.commands.registerCommand('calWorkbench.openRuleset', openRuleset),
+    vscode.commands.registerCommand('calWorkbench.openOverview', openOverview),
+    vscode.commands.registerCommand('calWorkbench.checkProject', () => runProjectTask('check')),
+    vscode.commands.registerCommand('calWorkbench.buildProject', () => runProjectTask('build')),
+    vscode.commands.registerCommand('calWorkbench.rebuildProject', () => runProjectTask('rebuild')),
+    vscode.commands.registerCommand('calWorkbench.openBuildReport', () => openBuildReport()),
+    vscode.commands.registerCommand('calWorkbench.configureDefaultBuildTask', configureDefaultBuildTask),
+    statusItem,
     registerTaskProvider(),
     vscode.workspace.onDidOpenTextDocument((d) => void maybeAssignLanguage(d)),
     vscode.workspace.onWillSaveTextDocument(warnOnSave),
-    vscode.workspace.onDidChangeWorkspaceFolders(() => void startClient()),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      void startClient();
+      refreshUi();
+    }),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => {
+      refreshUi();
+      void startClient();
+    }),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('calWorkbench')) refreshUi();
+    }),
   );
+  updateStatusBar();
   for (const d of vscode.workspace.textDocuments) void maybeAssignLanguage(d);
   await startClient();
 }

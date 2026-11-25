@@ -30,8 +30,12 @@ node packages/cli/dist/main.js rules   --project <Exportordner>              # R
 node packages/cli/dist/main.js watch   --project <Exportordner>              # bei jeder Änderung neu prüfen
 ```
 
-In VS Code stehen dieselben Läufe als Tasks **calcheck: check** und **calcheck: build** (Gruppe *Build*,
-Problem-Matcher `$calcheck`) zur Verfügung; ein vorhandener Standard-Buildtask wird nicht ersetzt.
+In VS Code stehen dieselben Läufe als Tasks **calcheck: check**, **calcheck: build** und **calcheck: rebuild**
+(Gruppe *Build*, Problem-Matcher `$calcheck`) und als Befehle **C/AL: Projekt prüfen / bauen / vollständig neu
+bauen** zur Verfügung. **C/AL: Projektübersicht öffnen** (auch per Klick in der Statusleiste) zeigt Profil,
+Kodierung, Quellordner, Symbolstatus, Analyzer, letzten Build und Abdeckung samt Einschränkungen.
+**calcheck als Standard-Buildtask verwenden** ergänzt `tasks.json` nach Vorschau; ein vorhandener
+Standard-Buildtask bleibt Standard.
 
 Regeln: Core-Diagnosen (Syntax, Bindung, Typen) sind immer aktiv. Optionale Cops (`CALCodeCop`,
 `CALQualityCop`) steuert `analysis` in `calconfig.json` (Preset `legacy-safe`, `recommended`, `strict`)
