@@ -1,0 +1,29 @@
+{
+  "name": "cal-workbench",
+  "private": true,
+  "version": "0.1.0",
+  "description": "C/AL Workbench: database-free static analysis and language services for C/AL text exports (Dynamics NAV RTC generation).",
+  "license": "UNLICENSED",
+  "workspaces": [
+    "packages/core",
+    "packages/cli",
+    "packages/language-server",
+    "packages/vscode"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "tsc -b packages/core packages/cli packages/language-server && npm run bundle -w cal-workbench-vscode",
+    "typecheck": "tsc -b packages/core packages/cli packages/language-server && tsc -p packages/vscode --noEmit",
+    "test": "npm run build && vitest run",
+    "test:unit": "vitest run",
+    "clean": "node scripts/clean.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
+  }
+}

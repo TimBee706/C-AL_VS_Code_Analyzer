@@ -1,0 +1,8 @@
+{
+  "command.setupProject": "Projekt einrichten",
+  "command.createSymbolPackages": "Symbolpakete erstellen",
+  "command.rebuildSymbolPackages": "Symbolpakete neu erstellen",
+  "command.showSymbolStatus": "Symbolstatus anzeigen",
+  "config.debounce": "Verzögerung in Millisekunden, bevor die Liveanalyse nach einer Änderung läuft (empfohlen 250–400).",
+  "untrusted.description": "In nicht vertrauenswürdigen Arbeitsbereichen werden C/AL-Dateien nur gelesen und analysiert; Einrichtung und Symbolpaketerstellung (schreiben Dateien) sind deaktiviert. Projektcode wird nie ausgeführt."
+}

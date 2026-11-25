@@ -1,0 +1,6 @@
+* text=auto eol=lf
+# C/AL exports are CP850 byte files. Never let git normalise line endings or treat them as UTF-8 text.
+# (Later lines win, so these must stay below the default.)
+*.TXT -text -diff
+*.txt -text -diff
+fixtures/** -text -diff linguist-vendored

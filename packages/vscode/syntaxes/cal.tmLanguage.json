@@ -1,0 +1,224 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "C/AL",
+  "scopeName": "source.cal",
+  "comment": "Base highlighting for C/AL text exports (UX-004). Braces are structure in the outer export format and comments inside code blocks; semantic tokens will refine this (S08).",
+  "patterns": [
+    {
+      "include": "#objectHeader"
+    },
+    {
+      "include": "#sectionKeyword"
+    },
+    {
+      "include": "#codeBlock"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#lineComment"
+    },
+    {
+      "include": "#property"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#quotedIdentifier"
+    },
+    {
+      "include": "#numbers"
+    }
+  ],
+  "repository": {
+    "objectHeader": {
+      "match": "^(OBJECT)\\s+(Table|Codeunit|Page|Form|Report|XMLport|MenuSuite|Dataport|Query)\\s+(\\d+)\\s+(.*)$",
+      "captures": {
+        "1": {
+          "name": "keyword.other.object.cal"
+        },
+        "2": {
+          "name": "storage.type.object.cal"
+        },
+        "3": {
+          "name": "constant.numeric.object-id.cal"
+        },
+        "4": {
+          "name": "entity.name.type.object.cal"
+        }
+      }
+    },
+    "sectionKeyword": {
+      "match": "^\\s*(OBJECT-PROPERTIES|PROPERTIES|FIELDS|KEYS|FIELDGROUPS|CODE|CONTROLS|DATAITEMS|SECTIONS|REQUESTFORM|REQUESTPAGE|LABELS|ELEMENTS|EVENTS|MENUNODES|DATASET|RDLDATA|WORDLAYOUT|ACTIONS)\\s*$",
+      "captures": {
+        "1": {
+          "name": "keyword.control.section.cal"
+        }
+      }
+    },
+    "property": {
+      "patterns": [
+        {
+          "match": "^\\s*([A-Za-z][A-Za-z0-9 ]*?)(=)",
+          "captures": {
+            "1": {
+              "name": "variable.other.property.cal"
+            },
+            "2": {
+              "name": "keyword.operator.assignment.cal"
+            }
+          }
+        },
+        {
+          "match": "(?<=;)\\s*([A-Za-z][A-Za-z0-9 ]*?)(=)",
+          "captures": {
+            "1": {
+              "name": "variable.other.property.cal"
+            },
+            "2": {
+              "name": "keyword.operator.assignment.cal"
+            }
+          }
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "(?i)\\b(LOCAL\\s+)?(PROCEDURE|EVENT)\\s+(\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*)(@\\d+)?",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.cal"
+            },
+            "2": {
+              "name": "keyword.other.procedure.cal"
+            },
+            "3": {
+              "name": "entity.name.function.cal"
+            },
+            "4": {
+              "name": "comment.other.export-id.cal"
+            }
+          }
+        },
+        {
+          "match": "(?i)\\bVAR\\b",
+          "name": "keyword.other.var.cal"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "match": "@\\d+",
+          "name": "comment.other.export-id.cal"
+        }
+      ]
+    },
+    "codeBlock": {
+      "begin": "\\b(BEGIN|CASE)\\b",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.cal"
+        }
+      },
+      "end": "\\b(END)\\b",
+      "endCaptures": {
+        "1": {
+          "name": "keyword.control.cal"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#codeBlock"
+        },
+        {
+          "include": "#braceComment"
+        },
+        {
+          "include": "#lineComment"
+        },
+        {
+          "include": "#blockComment"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#quotedIdentifier"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "match": "@\\d+",
+          "name": "comment.other.export-id.cal"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "match": "(?i)\\b(IF|THEN|ELSE|WHILE|DO|REPEAT|UNTIL|FOR|TO|DOWNTO|WITH|EXIT|OF)\\b",
+          "name": "keyword.control.cal"
+        },
+        {
+          "match": "(?i)\\b(AND|OR|XOR|NOT|DIV|MOD|IN)\\b",
+          "name": "keyword.operator.word.cal"
+        },
+        {
+          "match": "(?i)\\b(TRUE|FALSE)\\b",
+          "name": "constant.language.boolean.cal"
+        }
+      ]
+    },
+    "types": {
+      "match": "(?i)\\b(Record|Codeunit|Page|Report|XMLport|Query|Form|Dataport|Integer|Decimal|Boolean|Text|Code|Option|Date|Time|DateTime|Duration|BigInteger|BigText|GUID|RecordID|RecordRef|FieldRef|KeyRef|Variant|DotNet|Automation|TextConst|Char|Byte|InStream|OutStream|File|Dialog|DateFormula|TEMPORARY|ARRAY)\\b",
+      "name": "storage.type.cal"
+    },
+    "operators": {
+      "match": ":=|\\+=|-=|\\*=|/=|::|\\.\\.|<>|<=|>=|[=<>+\\-*/]",
+      "name": "keyword.operator.cal"
+    },
+    "braceComment": {
+      "begin": "\\{",
+      "end": "\\}",
+      "name": "comment.block.brace.cal"
+    },
+    "blockComment": {
+      "begin": "/\\*",
+      "end": "\\*/",
+      "name": "comment.block.cal"
+    },
+    "lineComment": {
+      "match": "//.*$",
+      "name": "comment.line.double-slash.cal"
+    },
+    "strings": {
+      "begin": "'",
+      "end": "'",
+      "name": "string.quoted.single.cal",
+      "patterns": [
+        {
+          "match": "''",
+          "name": "constant.character.escape.cal"
+        }
+      ]
+    },
+    "quotedIdentifier": {
+      "match": "\"[^\"\\r\\n]*\"",
+      "name": "variable.other.quoted.cal"
+    },
+    "numbers": {
+      "match": "\\b\\d+(\\.\\d+)?(DT|D|T|L)?\\b",
+      "name": "constant.numeric.cal"
+    }
+  }
+}
