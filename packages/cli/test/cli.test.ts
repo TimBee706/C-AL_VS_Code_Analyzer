@@ -79,10 +79,10 @@ describe('calcheck CLI (CLI-001..CLI-011)', () => {
     expect(calcheck(['symbols', '--project', root]).code).toBe(3);
   });
 
-  it('planned commands are not presented as working features', () => {
-    const r = calcheck(['watch', '--project', S01]);
+  it('unknown commands fail as tool errors; --version prints the version', () => {
+    const r = calcheck(['frobnicate', '--project', S01]);
     expect(r.code).toBe(2);
-    expect(r.stderr).toContain('planned but not available');
+    expect(r.stderr).toContain("Unknown command 'frobnicate'");
     expect(calcheck(['--version']).stdout.trim()).toMatch(/^\d+\.\d+\.\d+$/);
   });
 });

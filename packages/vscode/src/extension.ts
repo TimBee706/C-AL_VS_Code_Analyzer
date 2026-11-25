@@ -1,11 +1,17 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync, mkdirSync, openSync, readSync, closeSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from 'vscode-languageclient/node';
 import {
   CONFIG_FILE,
   createSymbolPackages,
-  defaultConfig,
+  analyzeProject,
+  firstLineOf,
+  formatTextDiagnostic,
+  toBuildResult,
+  writeBuildReport,
+  OBJECT_HEADER,
+  proposeConfig,
   findUnencodable,
   loadConfig,
   PackageLockedError,
@@ -21,7 +27,6 @@ import {
   symbolPackageStatus,
 } from '@cal-workbench/core';
 
-const OBJECT_HEADER = /^OBJECT (Table|Codeunit|Page|Form|Report|XMLport|MenuSuite|Dataport|Query) \d+ /i;
 
 let client: LanguageClient | undefined;
 let output: vscode.LogOutputChannel;
@@ -60,18 +65,6 @@ async function pickProjectRoot(requireConfig: boolean): Promise<string | undefin
 // ---------------------------------------------------------------------------------------------
 // Language assignment (UX-009): only files under a C/AL project that start with an object header
 
-function firstLine(file: string): string {
-  try {
-    const fd = openSync(file, 'r');
-    const buf = Buffer.alloc(120);
-    const n = readSync(fd, buf, 0, buf.length, 0);
-    closeSync(fd);
-    return buf.subarray(0, n).toString('latin1').split(/\r?\n/)[0];
-  } catch {
-    return '';
-  }
-}
-
 function isInsideProject(file: string): boolean {
   return projectRoots().some((r) => {
     const rel = path.relative(r, file);
@@ -83,7 +76,7 @@ async function maybeAssignLanguage(doc: vscode.TextDocument): Promise<void> {
   if (doc.uri.scheme !== 'file' || doc.languageId === 'cal') return;
   if (doc.languageId !== 'plaintext') return;
   if (!/\.txt$/i.test(doc.uri.fsPath) || !isInsideProject(doc.uri.fsPath)) return;
-  const line = doc.lineCount > 0 ? doc.lineAt(0).text : firstLine(doc.uri.fsPath);
+  const line = doc.lineCount > 0 ? doc.lineAt(0).text : firstLineOf(doc.uri.fsPath);
   if (OBJECT_HEADER.test(line)) {
     const calDoc = await vscode.languages.setTextDocumentLanguage(doc, 'cal');
     await checkOpenEncoding(calDoc);
@@ -143,28 +136,6 @@ function warnOnSave(e: vscode.TextDocumentWillSaveEvent): void {
 // ---------------------------------------------------------------------------------------------
 // Setup (J1, UX-012): preview and explicit consent before writing anything
 
-function detectObjectFolders(root: string): string[] {
-  const found: string[] = [];
-  let entries: string[] = [];
-  try {
-    entries = readdirSync(root);
-  } catch {
-    return found;
-  }
-  for (const name of entries.sort()) {
-    if (name.startsWith('.') || name === 'node_modules') continue;
-    const dir = path.join(root, name);
-    try {
-      if (!statSync(dir).isDirectory()) continue;
-      const sample = readdirSync(dir).filter((f) => /\.txt$/i.test(f)).slice(0, 20);
-      if (sample.some((f) => OBJECT_HEADER.test(firstLine(path.join(dir, f))))) found.push(name);
-    } catch {
-      // unreadable folder: ignore
-    }
-  }
-  return found;
-}
-
 async function setupProject(): Promise<void> {
   if (!vscode.workspace.isTrusted) {
     void vscode.window.showWarningMessage(t('Project setup writes files and is disabled in untrusted workspaces.'));
@@ -197,10 +168,7 @@ async function setupProject(): Promise<void> {
     return;
   }
 
-  const folders = detectObjectFolders(root);
-  const config = defaultConfig();
-  config.target.version = profile.id;
-  if (folders.length > 0) config.sources.include = folders.map((f) => `${f}/**/*.txt`);
+  const { config, folders } = proposeConfig(root, profile.id);
   const configText = JSON.stringify(config, null, 2) + '\n';
 
   // settings: add only keys that are not set yet; never rewrite an unparsable settings file
@@ -489,6 +457,86 @@ async function openRuleset(): Promise<void> {
   if (file) await vscode.window.showTextDocument(vscode.Uri.file(file));
 }
 
+// ---------------------------------------------------------------------------------------------
+// Task provider (CLI-009): `calcheck: check` / `calcheck: build` in the build group, never as the
+// default build task. Runs the same core as the CLI in-process and prints the CLI text format, so
+// the `$calcheck` problem matcher works for both.
+
+interface CalcheckTaskDefinition extends vscode.TaskDefinition {
+  type: 'calcheck';
+  command: 'check' | 'build';
+  warningsAsErrors?: boolean;
+  strictCoverage?: boolean;
+}
+
+function calcheckTask(def: CalcheckTaskDefinition, folder: vscode.WorkspaceFolder): vscode.Task {
+  const exec = new vscode.CustomExecution(async () => {
+    const write = new vscode.EventEmitter<string>();
+    const close = new vscode.EventEmitter<number>();
+    const controller = new AbortController();
+    const out = (line: string) => write.fire(line.replace(/\n/g, '\r\n') + '\r\n');
+    const pty: vscode.Pseudoterminal = {
+      onDidWrite: write.event,
+      onDidClose: close.event,
+      open: () => {
+        void (async () => {
+          const root = folder.uri.fsPath;
+          try {
+            const loaded = loadConfig(root);
+            const problems = [...loaded.problems.map((p) => `${CONFIG_FILE}: error CAL0007: ${p.message}`), ...(loaded.ruleset?.problems ?? []).map((p) => `${loaded.ruleset!.relativePath}: error CAL0007: ${p.message}`)];
+            if (problems.length) {
+              problems.forEach(out);
+              close.fire(2);
+              return;
+            }
+            const gate = { warningsAsErrors: def.warningsAsErrors, strictCoverage: def.strictCoverage };
+            let result;
+            let exitCode;
+            if (def.command === 'build') {
+              const { analysis, written } = await createSymbolPackages(root, { loaded, signal: controller.signal });
+              ({ result, exitCode } = toBuildResult('build', analysis, gate, { packagesStatus: written.manifest.status === 'complete' ? 'complete' : 'partial', packagesDirectory: path.relative(root, written.directory) }));
+              result.artifacts.reportPath = path.relative(root, writeBuildReport(root, loaded, result));
+            } else {
+              const analysis = await analyzeProject({ root, loaded, signal: controller.signal });
+              ({ result, exitCode } = toBuildResult('check', analysis, gate, { packagesStatus: 'not-written' }));
+            }
+            for (const d of result.diagnostics) if (d.severity === 'error' || d.severity === 'warning') out(formatTextDiagnostic(d));
+            out('');
+            out(`${result.status === 'passed' ? 'PASSED' : 'FAILED'} (local static analysis) — ${result.summary.errors} error(s), ${result.summary.warnings} warning(s) · coverage ${result.coverage.status}`);
+            if (result.artifacts.reportPath) out(`Report: ${result.artifacts.reportPath}`);
+            close.fire(exitCode);
+          } catch (e) {
+            out(controller.signal.aborted ? 'calcheck: cancelled.' : `calcheck: ${(e as Error).message}`);
+            close.fire(controller.signal.aborted ? 4 : 2);
+          }
+        })();
+      },
+      close: () => controller.abort(),
+    };
+    return pty;
+  });
+  const task = new vscode.Task(def, folder, `${def.command}`, 'calcheck', exec, '$calcheck');
+  task.group = def.command === 'build' ? vscode.TaskGroup.Build : undefined;
+  task.presentationOptions = { reveal: vscode.TaskRevealKind.Silent, clear: true };
+  return task;
+}
+
+function registerTaskProvider(): vscode.Disposable {
+  return vscode.tasks.registerTaskProvider('calcheck', {
+    provideTasks: () =>
+      (vscode.workspace.workspaceFolders ?? [])
+        .filter((f) => existsSync(path.join(f.uri.fsPath, CONFIG_FILE)))
+        .flatMap((f) => (vscode.workspace.isTrusted ? (['check', 'build'] as const) : (['check'] as const)).map((command) => calcheckTask({ type: 'calcheck', command }, f))),
+    resolveTask: (task) => {
+      const def = task.definition as CalcheckTaskDefinition;
+      const folder = task.scope && typeof task.scope === 'object' ? (task.scope as vscode.WorkspaceFolder) : vscode.workspace.workspaceFolders?.[0];
+      // build writes files: not in untrusted workspaces
+      const allowed = def.command === 'check' || (def.command === 'build' && vscode.workspace.isTrusted);
+      return folder && allowed ? calcheckTask(def, folder) : undefined;
+    },
+  });
+}
+
 async function startClient(): Promise<void> {
   if (client) return;
   const roots = projectRoots();
@@ -525,6 +573,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('calWorkbench.configureRule', (id?: string) => configureRule(typeof id === 'string' ? id : undefined)),
     vscode.commands.registerCommand('calWorkbench.configureAnalyzers', configureAnalyzers),
     vscode.commands.registerCommand('calWorkbench.openRuleset', openRuleset),
+    registerTaskProvider(),
     vscode.workspace.onDidOpenTextDocument((d) => void maybeAssignLanguage(d)),
     vscode.workspace.onWillSaveTextDocument(warnOnSave),
     vscode.workspace.onDidChangeWorkspaceFolders(() => void startClient()),

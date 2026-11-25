@@ -33,6 +33,11 @@ export interface BuildResult {
   configProblems: { path: string; message: string }[];
 }
 
+/** One-based text line for a diagnostic, shared by the CLI and the VS Code task (problem matcher `$calcheck`). */
+export function formatTextDiagnostic(d: CalDiagnostic): string {
+  return `${d.file}(${d.range.start.line + 1},${d.range.start.character + 1}): ${d.severity} ${d.id}: ${d.message}`;
+}
+
 /** Exit codes (CLI-005). */
 export const EXIT = { ok: 0, gate: 1, toolError: 2, policy: 3, cancelled: 4 } as const;
 

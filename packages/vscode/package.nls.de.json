@@ -7,5 +7,8 @@
   "untrusted.description": "In nicht vertrauenswürdigen Arbeitsbereichen werden C/AL-Dateien nur gelesen und analysiert; Einrichtung und Symbolpaketerstellung (schreiben Dateien) sind deaktiviert. Projektcode wird nie ausgeführt.",
   "command.configureAnalyzers": "Analyzer konfigurieren",
   "command.configureRule": "Regel konfigurieren",
-  "command.openRuleset": "Ruleset öffnen"
+  "command.openRuleset": "Ruleset öffnen",
+  "task.command": "check: nur analysieren; build: zusätzlich Symbolpakete und Buildbericht schreiben.",
+  "task.warningsAsErrors": "Task bei Warnungen fehlschlagen lassen (Regelschweregrade bleiben unverändert).",
+  "task.strictCoverage": "Task bei unvollständiger Abdeckung fehlschlagen lassen."
 }

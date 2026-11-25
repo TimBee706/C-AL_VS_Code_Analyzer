@@ -7,5 +7,8 @@
   "untrusted.description": "In untrusted workspaces C/AL files are analysed read-only; setup and symbol package creation (which write files) are disabled. Project code is never executed.",
   "command.configureAnalyzers": "Configure Analyzers",
   "command.configureRule": "Configure Rule",
-  "command.openRuleset": "Open Ruleset"
+  "command.openRuleset": "Open Ruleset",
+  "task.command": "check: analyse only; build: also write symbol packages and the build report.",
+  "task.warningsAsErrors": "Fail the task on warnings (rule severities stay unchanged).",
+  "task.strictCoverage": "Fail the task when coverage is partial."
 }

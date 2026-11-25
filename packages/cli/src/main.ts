@@ -1,12 +1,19 @@
 #!/usr/bin/env node
-import { existsSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, readFileSync, watch as fsWatch, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import {
   AnalysisCancelledError,
   analyzeProject,
   BuildResult,
+  CONFIG_FILE,
   CORE_RULES,
   createSymbolPackages,
+  discoverSources,
+  detectUtf8Suspicion,
+  findProfile,
+  formatTextDiagnostic,
+  proposeConfig,
+  PROFILES,
   EXIT,
   LineMap,
   loadConfig,
@@ -30,22 +37,28 @@ interface Options {
   status: boolean;
   showInfo: boolean;
   rest: string[];
+  /** `init --target <profile>` */
+  target?: string;
+  dryRun: boolean;
+  /** Abort after this many seconds (exit 4). */
+  timeoutSec?: number;
 }
 
-const IMPLEMENTED = ['check', 'symbols', 'build', 'rebuild', 'rules'];
-const PLANNED = ['init', 'doctor', 'watch'];
+const IMPLEMENTED = ['init', 'doctor', 'check', 'symbols', 'build', 'rebuild', 'watch', 'rules'];
 
 const HELP = `calcheck ${TOOL_VERSION} — database-free static analysis for C/AL text exports
 
 Usage: calcheck <command> [options]
 
 Commands:
+  init             Create calconfig.json for the export folder (--target <profile>, --dry-run). Never overwrites.
+  doctor           Check environment, configuration, sources, encoding and package state.
   check            Analyse the project from disk; does not write symbol packages.
   symbols          Create/update symbol packages (.calpackages/). --status shows package state.
   build            Create symbol packages and write the build report (.calbuild/report.json).
   rebuild          Delete only tool-owned package/build output, then build.
-  rules [<id>]     List all rules with their effective action for this project (or one rule).
-  (planned)        init, doctor, watch — not available in this preview (see docs/specs).
+  watch            Re-run 'check' on every change; --format json writes NDJSON events (calcheck-watch/1).
+  rules [list|<id>] List all rules with their effective action for this project (or one rule).
 
 Options:
   --project <dir>        Project root containing calconfig.json (default: current directory).
@@ -54,6 +67,9 @@ Options:
   --strict-coverage      Fail the gate when coverage is partial.
   --show-info            Also print info-level diagnostics in text output.
   --status               With 'symbols': report package status without writing.
+  --target <profile>     With 'init': NAV version of the exports (${PROFILES.map((p) => p.id).join(', ')}).
+  --dry-run              With 'init': print the proposed calconfig.json without writing it.
+  --timeout <seconds>    Abort check/symbols/build/rebuild after this time (exit 4).
   --version, -v          Print the tool version.
   --help, -h             Show this help.
 
@@ -64,7 +80,7 @@ This tool performs local static analysis only. It does not compile NAV objects a
 replace verification by the Microsoft C/SIDE compiler.`;
 
 function parseArgs(argv: string[]): Options | { error: string } | 'help' | 'version' {
-  const o: Options = { project: process.cwd(), format: 'text', status: false, showInfo: false, rest: [] };
+  const o: Options = { project: process.cwd(), format: 'text', status: false, showInfo: false, rest: [], dryRun: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     switch (a) {
@@ -98,6 +114,21 @@ function parseArgs(argv: string[]): Options | { error: string } | 'help' | 'vers
       case '--show-info':
         o.showInfo = true;
         break;
+      case '--target': {
+        const v = argv[++i];
+        if (!v) return { error: '--target requires a profile id, e.g. NAV2018.' };
+        o.target = v;
+        break;
+      }
+      case '--dry-run':
+        o.dryRun = true;
+        break;
+      case '--timeout': {
+        const v = Number(argv[++i]);
+        if (!Number.isFinite(v) || v <= 0) return { error: '--timeout requires a positive number of seconds.' };
+        o.timeoutSec = v;
+        break;
+      }
       default:
         if (a.startsWith('-')) return { error: `Unknown option '${a}'.` };
         if (!o.command) o.command = a;
@@ -114,7 +145,7 @@ function printText(result: BuildResult, showInfo: boolean): void {
   for (const d of result.diagnostics) {
     if (d.severity === 'hidden') continue;
     if (d.severity === 'info' && !showInfo) continue;
-    out.push(`${d.file}(${d.range.start.line + 1},${d.range.start.character + 1}): ${d.severity} ${d.id}: ${d.message}`);
+    out.push(formatTextDiagnostic(d));
   }
   for (const p of result.configProblems) out.push(`calconfig.json: error ${p.path || '(root)'}: ${p.message}`);
   const c = result.coverage;
@@ -164,6 +195,174 @@ function toolError(o: Options, message: string, code: number): number {
   return code;
 }
 
+/** `calcheck init`: proposes and writes calconfig.json without VS Code (CLI-001, J1). Never overwrites. */
+function init(o: Options): number {
+  const configPath = path.join(o.project, CONFIG_FILE);
+  if (existsSync(configPath)) return toolError(o, `${configPath} already exists; init never overwrites it. Edit the file instead.`, EXIT.policy);
+  const profile = o.target ? findProfile(o.target) : undefined;
+  if (!profile) {
+    return toolError(o, `init requires --target <profile> naming the NAV version of the exports: ${PROFILES.map((p) => p.id).join(', ')}.`, EXIT.toolError);
+  }
+  const { config, folders } = proposeConfig(o.project, profile.id);
+  const text = JSON.stringify(config, null, 2) + '\n';
+  if (!o.dryRun) writeFileSync(configPath, text, { flag: 'wx' });
+  if (o.format === 'json') {
+    process.stdout.write(JSON.stringify({ schemaVersion: 1, command: 'init', status: o.dryRun ? 'dry-run' : 'created', toolVersion: TOOL_VERSION, path: configPath, sourceFolders: folders, config }, null, 2) + '\n');
+  } else {
+    process.stdout.write(`${o.dryRun ? 'Would create' : 'Created'} ${configPath} for ${profile.displayName} (${folders.length} source folder(s) detected):\n\n${text}`);
+    if (!folders.length) log('calcheck: no export folder detected; sources.include stays **/*.txt. Narrow it to the object folders.');
+    if (!o.dryRun) log("Next: calcheck build. In VS Code, set files.encoding to cp850 for this folder ('C/AL: Projekt einrichten' does that).");
+  }
+  return EXIT.ok;
+}
+
+interface DoctorCheck {
+  id: string;
+  status: 'ok' | 'warning' | 'error';
+  message: string;
+}
+
+/** `calcheck doctor`: environment and project health without analysing code (CLI-001). */
+function doctor(o: Options): number {
+  const checks: DoctorCheck[] = [];
+  const add = (id: string, status: DoctorCheck['status'], message: string) => checks.push({ id, status, message });
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  add('node', major > 22 || (major === 22 && minor >= 12) ? 'ok' : 'error', `Node.js ${process.versions.node} (required: 22.12 or later).`);
+  if (!existsSync(o.project)) {
+    add('project', 'error', `Project directory not found: ${o.project}`);
+  } else {
+    const loaded = loadConfig(o.project);
+    if (!loaded.configPath) add('config', 'warning', `No ${CONFIG_FILE}: exploration mode, profile not confirmed. Run 'calcheck init --target <profile>'.`);
+    else if (loaded.problems.length) for (const p of loaded.problems) add('config', 'error', `${CONFIG_FILE}${p.path ? ` (${p.path})` : ''}: ${p.message}`);
+    else add('config', 'ok', `${CONFIG_FILE} is valid.`);
+    if (loaded.configPath) {
+      add('profile', loaded.profileConfirmed ? 'ok' : 'warning', loaded.profileConfirmed ? `Target profile ${loaded.config.target.version}.` : 'Target profile not set: profile gates and a complete build need target.version.');
+    }
+    if (loaded.ruleset) {
+      if (loaded.ruleset.problems.length) for (const p of loaded.ruleset.problems) add('ruleset', 'error', `${loaded.ruleset.relativePath}: ${p.message}`);
+      else if (!loaded.ruleset.referenceProblem) add('ruleset', 'ok', `${loaded.ruleset.relativePath}: ${loaded.ruleset.rules.size} rule setting(s).`);
+    }
+    const discovered = discoverSources(o.project, loaded.config);
+    if (!discovered.files.length) add('sources', 'error', `No source files match sources.include (${loaded.config.sources.include.join(', ')}).`);
+    else add('sources', discovered.truncated ? 'warning' : 'ok', `${discovered.files.length} source file(s)${discovered.truncated ? ' (limit reached; narrow sources.include)' : ''}.`);
+    if (discovered.nestedProjects.length) add('sources', 'warning', `Nested projects are excluded: ${discovered.nestedProjects.join(', ')}.`);
+    const sample = discovered.files.slice(0, 200);
+    const suspicious = sample.filter((f) => {
+      try {
+        return !!detectUtf8Suspicion(readFileSync(f.absolutePath));
+      } catch {
+        return false;
+      }
+    });
+    if (sample.length) {
+      add(
+        'encoding',
+        suspicious.length ? 'warning' : 'ok',
+        suspicious.length
+          ? `${suspicious.length} of ${sample.length} sampled file(s) look like UTF-8, not CP850 (e.g. ${suspicious[0].relativePath}).`
+          : `${sample.length} sampled file(s) look like CP850.`,
+      );
+    }
+    if (!loaded.problems.length) {
+      const pkg = symbolPackageStatus(o.project);
+      const st = pkg.status as string;
+      add('packages', st === 'complete' ? 'ok' : 'warning', `Symbol packages: ${st}${pkg.reasons.length ? ` (${pkg.reasons.join(' ')})` : ''}.`);
+      if (existsSync(path.join(pkg.directory, '.lock'))) add('packages', 'warning', `A writer lock exists (${path.join(pkg.directory, '.lock')}); another calcheck or VS Code may be writing.`);
+      try {
+        accessSync(existsSync(pkg.directory) ? pkg.directory : o.project, fsConstants.W_OK);
+        add('write-access', 'ok', 'Package directory is writable.');
+      } catch {
+        add('write-access', 'error', `No write access for ${existsSync(pkg.directory) ? pkg.directory : o.project}.`);
+      }
+    }
+  }
+  const failed = checks.some((c) => c.status === 'error');
+  if (o.format === 'json') {
+    process.stdout.write(JSON.stringify({ schemaVersion: 1, command: 'doctor', status: failed ? 'failed' : 'passed', toolVersion: TOOL_VERSION, checks }, null, 2) + '\n');
+  } else {
+    const mark = { ok: 'ok   ', warning: 'warn ', error: 'ERROR' } as const;
+    process.stdout.write(checks.map((c) => `${mark[c.status]} ${c.id.padEnd(12)} ${c.message}`).join('\n') + `\n\n${failed ? 'Problems found.' : 'No blocking problems.'}\n`);
+  }
+  return failed ? EXIT.toolError : EXIT.ok;
+}
+
+/**
+ * `calcheck watch`: re-runs `check` after file changes (debounced). Text mode prints a summary per
+ * run; `--format json` writes one NDJSON event per line (schema `calcheck-watch/1`, CLI-007).
+ * Ends with exit 0 on Ctrl+C (SIGINT/SIGTERM).
+ */
+async function watchProject(o: Options): Promise<number> {
+  if (!existsSync(o.project)) return toolError(o, `Project directory not found: ${o.project}`, EXIT.toolError);
+  const emit = (event: Record<string, unknown>) => process.stdout.write(JSON.stringify({ schema: 'calcheck-watch/1', time: new Date().toISOString(), ...event }) + '\n');
+  let run = 0;
+  let running = false;
+  let again = false;
+  let current: AbortController | undefined;
+  const once = async () => {
+    if (running) {
+      again = true;
+      current?.abort();
+      return;
+    }
+    running = true;
+    run++;
+    const n = run;
+    current = new AbortController();
+    try {
+      const loaded = loadConfig(o.project);
+      const problems = [...loaded.problems.map((p) => `${CONFIG_FILE}${p.path ? ` (${p.path})` : ''}: ${p.message}`), ...(loaded.ruleset?.problems ?? []).map((p) => `${loaded.ruleset!.relativePath}: ${p.message}`)];
+      if (problems.length) {
+        if (o.format === 'json') emit({ event: 'error', run: n, exitCode: EXIT.toolError, kind: 'configuration', problems });
+        else log(`[run ${n}] configuration errors:\n  ${problems.join('\n  ')}`);
+      } else {
+        const analysis = await analyzeProject({ root: o.project, loaded, signal: current.signal });
+        const { result, exitCode } = toBuildResult('check', analysis, { warningsAsErrors: o.warningsAsErrors, strictCoverage: o.strictCoverage }, { packagesStatus: 'not-written' });
+        if (o.format === 'json') emit({ event: 'result', run: n, exitCode, result });
+        else {
+          process.stdout.write(`\n[run ${n} · ${new Date().toLocaleTimeString()}]\n`);
+          printText(result, o.showInfo);
+        }
+      }
+    } catch (e) {
+      if (!(e instanceof AnalysisCancelledError)) {
+        if (o.format === 'json') emit({ event: 'error', run: n, exitCode: EXIT.toolError, kind: 'internal', message: (e as Error).message });
+        else log(`[run ${n}] internal error: ${(e as Error).stack ?? e}`);
+      }
+    } finally {
+      running = false;
+      if (again) {
+        again = false;
+        void once();
+      }
+    }
+  };
+
+  const loaded = loadConfig(o.project);
+  const ignored = [loaded.config.packages.directory, loaded.config.build.directory, '.git', 'node_modules'].map((d) => d.replace(/\\/g, '/').replace(/\/$/, '') + '/');
+  let timer: NodeJS.Timeout | undefined;
+  const watcher = fsWatch(o.project, { recursive: true }, (_event, name) => {
+    const rel = (name ? String(name) : '').replace(/\\/g, '/');
+    if (rel && ignored.some((d) => rel === d.slice(0, -1) || rel.startsWith(d))) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => void once(), 300);
+  });
+  if (o.format === 'json') emit({ event: 'started', root: o.project, toolVersion: TOOL_VERSION });
+  else log(`calcheck: watching ${o.project} — press Ctrl+C to stop.`);
+  await once();
+  return new Promise<number>((resolve) => {
+    const stop = () => {
+      watcher.close();
+      if (timer) clearTimeout(timer);
+      current?.abort();
+      if (o.format === 'json') emit({ event: 'stopped', runs: run });
+      else log('calcheck: watch stopped.');
+      resolve(EXIT.ok);
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+  });
+}
+
 async function run(argv: string[]): Promise<number> {
   const parsed = parseArgs(argv);
   if (parsed === 'help') {
@@ -183,9 +382,13 @@ async function run(argv: string[]): Promise<number> {
     process.stdout.write(HELP + '\n');
     return EXIT.toolError;
   }
-  if (PLANNED.includes(o.command)) return toolError(o, `'${o.command}' is planned but not available in this preview.`, EXIT.toolError);
   if (!IMPLEMENTED.includes(o.command)) return toolError(o, `Unknown command '${o.command}'. See --help.`, EXIT.toolError);
   if (!existsSync(o.project)) return toolError(o, `Project directory not found: ${o.project}`, EXIT.toolError);
+
+  if (o.command === 'init') return init(o);
+  if (o.command === 'doctor') return doctor(o);
+  if (o.command === 'watch') return watchProject(o);
+  if (o.command === 'rules' && o.rest[0]?.toLowerCase() === 'list') o.rest.shift();
 
   const loaded = loadConfig(o.project);
   if (loaded.ruleset?.problems.length) {
@@ -221,6 +424,14 @@ async function run(argv: string[]): Promise<number> {
 
   const controller = new AbortController();
   process.once('SIGINT', () => controller.abort());
+  let timedOut = false;
+  const timer = o.timeoutSec
+    ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, o.timeoutSec * 1000)
+    : undefined;
+  timer?.unref();
   const gate = { warningsAsErrors: o.warningsAsErrors, strictCoverage: o.strictCoverage };
   const onProgress = (p: { phase: string; done: number; total: number }) => {
     if (o.format === 'text' && process.stderr.isTTY) process.stderr.write(`\r${p.phase} ${p.done}/${p.total}   `);
@@ -260,13 +471,16 @@ async function run(argv: string[]): Promise<number> {
     return exitCode;
   } catch (e) {
     if (e instanceof AnalysisCancelledError || controller.signal.aborted) {
-      if (o.format === 'json') process.stdout.write(JSON.stringify({ schemaVersion: 1, command: o.command, status: 'cancelled', toolVersion: TOOL_VERSION }, null, 2) + '\n');
-      else log('calcheck: cancelled.');
+      const reason = timedOut ? 'timeout' : 'interrupted';
+      if (o.format === 'json') process.stdout.write(JSON.stringify({ schemaVersion: 1, command: o.command, status: 'cancelled', reason, toolVersion: TOOL_VERSION }, null, 2) + '\n');
+      else log(timedOut ? `calcheck: timeout after ${o.timeoutSec} s — cancelled; previous packages remain in effect.` : 'calcheck: cancelled.');
       return EXIT.cancelled;
     }
     if (e instanceof PackagePolicyError) return toolError(o, e.message, EXIT.policy);
     if (e instanceof PackageLockedError) return toolError(o, e.message, EXIT.toolError);
     return toolError(o, `Internal error: ${(e as Error).stack ?? String(e)}`, EXIT.toolError);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
