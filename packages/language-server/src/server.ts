@@ -3,6 +3,8 @@ import {
   Diagnostic,
   DiagnosticSeverity,
   DidChangeWatchedFilesParams,
+  DocumentSymbol,
+  SymbolKind,
   Hover,
   InitializeParams,
   InitializeResult,
@@ -22,6 +24,9 @@ import {
   CONFIG_FILE,
   describeTarget,
   FileAnalysis,
+  findReferences,
+  ObjectSymbol,
+  SymbolTarget,
   loadConfig,
   ParseCache,
   pathKey,
@@ -282,6 +287,8 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
       textDocumentSync: TextDocumentSyncKind.Incremental,
       definitionProvider: true,
       hoverProvider: true,
+      referencesProvider: true,
+      documentSymbolProvider: true,
       workspace: supportsFolders ? { workspaceFolders: { supported: true, changeNotifications: true } } : undefined,
     },
     serverInfo: { name: 'C/AL Workbench Language Server', version: TOOL_VERSION },
@@ -316,6 +323,71 @@ connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
     if (p) touched.add(p);
   }
   for (const p of touched) p.schedule();
+});
+
+type Pos = { line: number; character: number };
+const before = (a: Pos, b: Pos) => a.line < b.line || (a.line === b.line && a.character <= b.character);
+const contains = (r: { start: Pos; end: Pos }, p: Pos) => before(r.start, p) && before(p, r.end);
+
+/** Target under the cursor: a reference, or a declaration (field, procedure, variable, object). */
+async function targetAt(uri: string, position: Pos): Promise<{ target: SymbolTarget; project: Project } | undefined> {
+  const project = projectForUri(uri);
+  if (!project) return undefined;
+  const hit = await referenceAt(uri, position);
+  if (hit) return { target: hit.ref.target, project };
+  const analysis = project.current;
+  const file = project.fileFor(uri);
+  if (!analysis || !file) return undefined;
+  const key = keyOfUri(uri);
+  const sameFile = (u: string) => keyOfUri(u) === key;
+  // declarations that are referenced somewhere (covers locals and parameters)
+  for (const fa of analysis.files) {
+    for (const r of fa.bind?.references ?? []) {
+      const loc = targetLocation(r.target);
+      if (loc && sameFile(loc.uri) && contains(loc.range, position)) return { target: r.target, project };
+    }
+  }
+  const obj = file.objects[0];
+  if (!obj) return undefined;
+  for (const f of obj.fields) if (contains(f.location.range, position)) return { target: { kind: 'field', object: obj, field: f }, project };
+  for (const p of obj.procedures) if (contains(p.location.range, position)) return { target: { kind: 'procedure', object: obj, procedure: p }, project };
+  for (const g of obj.globals) if (contains(g.location.range, position)) return { target: { kind: 'variable', variable: g, scope: 'global' }, project };
+  if (contains(obj.location.range, position)) return { target: { kind: 'object', object: obj }, project };
+  return undefined;
+}
+
+connection.onReferences(async (params): Promise<Location[]> => {
+  const hit = await targetAt(params.textDocument.uri, params.position);
+  if (!hit?.project.current) return [];
+  return findReferences(hit.project.current, hit.target, params.context.includeDeclaration).map((l) => ({ uri: l.uri, range: l.range }));
+});
+
+function documentSymbols(obj: ObjectSymbol, whole: DocumentSymbol['range']): DocumentSymbol[] {
+  const sym = (name: string, detail: string | undefined, kind: SymbolKind, range: DocumentSymbol['range'], children?: DocumentSymbol[]): DocumentSymbol => ({
+    name: name || '(unnamed)',
+    detail,
+    kind,
+    range,
+    selectionRange: range,
+    children,
+  });
+  const children: DocumentSymbol[] = [
+    ...obj.fields.map((f) => sym(f.name, `${f.id} · ${f.dataType}`, SymbolKind.Field, f.location.range)),
+    ...obj.globals.map((g) => sym(g.name, g.typeText, SymbolKind.Variable, g.location.range)),
+    ...obj.procedures.map((p) => sym(p.name, p.local ? 'LOCAL' : undefined, p.kind === 'event' ? SymbolKind.Event : SymbolKind.Method, p.location.range)),
+    ...obj.elements.filter((e) => e.name).map((e) => sym(e.name!, `${e.kind} · ${e.elementType}`, e.kind === 'dataItem' ? SymbolKind.Struct : SymbolKind.Property, e.location.range)),
+  ];
+  // the object spans the whole file so that every child lies inside it
+  return [{ ...sym(`${obj.type} ${obj.id} ${obj.name}`, obj.extraction === 'complete' ? undefined : 'partial', SymbolKind.Class, whole, children), selectionRange: obj.location.range }];
+}
+
+connection.onDocumentSymbol(async (params): Promise<DocumentSymbol[]> => {
+  const project = projectForUri(params.textDocument.uri);
+  if (!project) return [];
+  await project.ensureFresh();
+  const fa = project.fileFor(params.textDocument.uri);
+  const obj = fa?.objects[0];
+  return obj && fa ? documentSymbols(obj, fa.file.lineMap.rangeOf(0, fa.file.text.length)) : [];
 });
 
 connection.onDefinition(async (params): Promise<Location | null> => {

@@ -341,7 +341,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     profileConfirmed: loaded.profileConfirmed,
   };
   for (const fa of files) {
-    if (fa.parse) coverage.unsupportedConstructs += fa.parse.structuralOnlySections + fa.parse.payloadSections + fa.parse.unanalysedProperties;
+    if (fa.parse) coverage.unsupportedConstructs += fa.parse.structuralOnlySections + fa.parse.payloadSections + fa.parse.unanalysedProperties - (fa.bind?.coverage.boundProperties ?? 0);
     if (!fa.bind) continue;
     coverage.unsupportedConstructs += fa.bind.coverage.unsupportedConstructs;
     coverage.missingExternalMetadata += fa.bind.coverage.missingExternalMetadata;

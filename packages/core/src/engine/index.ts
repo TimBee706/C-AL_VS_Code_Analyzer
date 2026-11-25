@@ -2,3 +2,4 @@ export * from './config';
 export * from './discover';
 export * from './analyze';
 export * from './build';
+export * from './references';

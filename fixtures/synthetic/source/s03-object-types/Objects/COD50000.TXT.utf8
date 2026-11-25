@@ -1,0 +1,58 @@
+OBJECT Codeunit 50000 CW Customer Mgt.
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=CW1.00;
+  }
+  PROPERTIES
+  {
+    TableNo=50000;
+    OnRun=BEGIN
+            Rec.TESTFIELD("No.");
+            UpdateSearchName(Rec);
+          END;
+
+  }
+  CODE
+  {
+    VAR
+      Customer@1000 : Record 50000;
+      Text001@1001 : TextConst 'DEU=Debitor %1 ist gesperrt.;ENU=Customer %1 is blocked.';
+
+    PROCEDURE UpdateSearchName@1(VAR Cust@1000 : Record 50000);
+    BEGIN
+      Cust."Search Name" := UPPERCASE(Cust.Name);
+      Cust.MODIFY;
+    END;
+
+    PROCEDURE GetName@2(CustomerNo@1000 : Code[20]) : Text[50];
+    BEGIN
+      IF NOT Customer.GET(CustomerNo) THEN
+        EXIT('');
+      IF Customer.IsBlocked THEN
+        ERROR(Text001,Customer."No.");
+      EXIT(Customer.Name);
+    END;
+
+    PROCEDURE CountBlocked@3() Result : Integer;
+    VAR
+      Cust@1000 : Record 50000;
+    BEGIN
+      Cust.SETFILTER(Blocked,'<>%1',Cust.Blocked::" ");
+      Result := Cust.COUNT;
+      WITH Cust DO BEGIN
+        SETRANGE("Search Name",'A*');
+        IF FINDSET THEN
+          REPEAT
+            Result += 1;
+          UNTIL NEXT = 0;
+      END;
+    END;
+
+    BEGIN
+    END.
+  }
+}

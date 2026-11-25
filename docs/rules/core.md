@@ -17,11 +17,11 @@ downgraded by rulesets (ANA-001, ANA-008). Optional cops (`CALCodeCop`, …) are
 | <a id="cal0012"></a>CAL0012 | warning | Event attribute (`EventSubscriber`, `Integration`, `Business`) in a profile without events (before NAV 2016). |
 | <a id="cal0010"></a>CAL0010 | error | C/AL syntax error inside code (triggers, procedures). Parsing recovers locally. |
 | <a id="cal0101"></a>CAL0101 | error | Member is not a field, procedure or built-in method of the referenced table; also field-name arguments of `SETRANGE`, `TESTFIELD`, `CALCFIELDS`, … |
-| <a id="cal0102"></a>CAL0102 | error | A statically referenced object (`Record 18`, `Codeunit 80`, `SourceTable=Table18`, `RunObject=Page 21`, `DataItemTable`, `CardPageID`, …) is not part of the project. Member checks on it are skipped (no cascade). |
+| <a id="cal0102"></a>CAL0102 | error | A statically referenced object (`Record 18`, `Codeunit 80`, `CODEUNIT::"Sales-Post"`, `SourceTable=Table18`, `RunObject=Page 21`, `DataItemTable`, `CardPageID`, …) is not part of the project. Member checks on it are skipped (no cascade). |
 | <a id="cal0103"></a>CAL0103 | error | Not a procedure of the referenced codeunit. |
 | <a id="cal0104"></a>CAL0104 | error | Procedure is `LOCAL` to another object. |
 | <a id="cal9001"></a>CAL9001 | info (coverage) | Simple name not resolved by the current platform model. Reported as an analysis boundary, not an error, until the built-in model is `tested`. |
-| <a id="cal9002"></a>CAL9002 | info (coverage) | Code of Page/Report/XMLport/Query/Form/Dataport objects is not bound yet, or a section is preserved structurally only. |
+| <a id="cal9002"></a>CAL9002 | info (coverage) | A section is preserved structurally only; its content is not analysed. |
 | <a id="cal9003"></a>CAL9003 | info (coverage) | Reserved: external/dynamic types (DotNet, Automation, Variant, RecordRef) — members not checked. Currently counted in `coverage.missingExternalMetadata` only. |
 
 Coverage counters in the build result are computed independently of visible diagnostics (§7.3).

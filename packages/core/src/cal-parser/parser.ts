@@ -51,6 +51,11 @@ export class CalParser {
     return this.ts.peek(k);
   }
 
+  /** Next unconsumed token (for callers that check for trailing input). */
+  peekToken(): Token {
+    return this.ts.peek(0);
+  }
+
   private next(): Token {
     const t = this.ts.next();
     if (t.kind !== 'eof') this.lastEnd = t.end;
@@ -819,4 +824,18 @@ export function parseCodeSection(text: string, start: number, end: number): Pars
   const p = new CalParser(text, start, end);
   const node = p.parseCodeSection();
   return { node, end: p.consumedEnd, errors: p.allErrors() };
+}
+
+/**
+ * Parse a property value such as `SourceExpr="No."` as one C/AL expression (S04, LNG-011).
+ * Returns errors when anything other than a single expression is found, so the caller can treat the
+ * value as an analysis boundary instead of reporting misleading syntax errors.
+ */
+export function parseStandaloneExpression(text: string, start: number, end: number): ParseResult<Expression> {
+  const p = new CalParser(text, start, end);
+  const node = p.parseExpression();
+  const rest = p.peekToken();
+  const errors = p.allErrors();
+  if (rest.kind !== 'eof') errors.push({ message: `Unexpected '${rest.text}' after expression.`, start: rest.start, end: rest.end });
+  return { node, end: p.consumedEnd, errors };
 }

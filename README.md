@@ -34,7 +34,7 @@ Policyaktion · `4` Abbruch. JSON erscheint ausschließlich auf stdout.
 1. Extension aus `packages/vscode` starten (F5 im Extension-Development-Host oder `npm run package -w cal-workbench-vscode`).
 2. Exportordner öffnen, **F1 → C/AL: Projekt einrichten** (NAV-Version wählen, Vorschau bestätigen).
 3. **F1 → C/AL: Symbolpakete erstellen** – Fortschritt, Abbruch und Abschlussmeldung mit echten Zählwerten.
-4. Exportdateien zeigen Hervorhebung, Live-Diagnosen in *Probleme*, Hover und *Gehe zu Definition*.
+4. Exportdateien zeigen Hervorhebung, Live-Diagnosen in *Probleme*, Hover, *Gehe zu Definition*, *Alle Referenzen suchen* und Gliederung – in allen Objektarten.
 
 Konfiguration: `calconfig.json` im Projektstamm ([Schema](packages/vscode/schemas/calconfig.schema.json)).
 Generierte Ordner `.calpackages/` und `.calbuild/` enthalten Quellnamen und Signaturen: als vertrauliche
@@ -46,7 +46,7 @@ Projektartefakte behandeln und nicht versionieren.
 |---|---|
 | `packages/core` | Source model (CP850, positions), export parser, C/AL parser, platform model, symbols, binder, packages, engine |
 | `packages/cli` | `calcheck` headless entry point |
-| `packages/language-server` | LSP server: overlays, diagnostics, definition, hover |
+| `packages/language-server` | LSP server: overlays, diagnostics, definition, hover, references, outline |
 | `packages/vscode` | VS Code client: commands, TextMate grammar, setup, language client |
 
 - Specs per step: [`docs/specs/`](docs/specs) · ADRs: [`docs/adr/`](docs/adr) · Core rules: [`docs/rules/core.md`](docs/rules/core.md)
