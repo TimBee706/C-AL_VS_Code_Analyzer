@@ -21,7 +21,7 @@ still ignoriert, und Core-Fehler lassen sich nicht wegkonfigurieren.
 | ANA-009 | `calcheck rules`, Editorbefehle *Analyzer konfigurieren*, *Regel konfigurieren* (auch als Schnellkorrektur), *Ruleset öffnen*; JSON-Schema mit IntelliSense; Ruleset-Änderungen lösen Neuanalyse aus. |
 | ANA-010 | Default `legacy-safe`: Cops nur als Info; `recommended`, `strict`; keine nicht implementierten Regeln. |
 | ANA-011 | `warningsAsErrors` bleibt reines Gate (unverändert seit S01). |
-| ANA-012 | Freigegebener Erstkatalog: CC0001, CC0002 (heuristisch), QC0001. |
+| ANA-012 | Erstkatalog, von Timo am 25.11.2026 freigegeben: CC0001, CC0002 (heuristisch), QC0001. |
 
 ## Nicht-Ziele
 - Unterdrückungen/Baseline (ANA-011 zurückgestellt), automatische Fixes.
