@@ -16,6 +16,9 @@ import { findProfile, TargetProfile } from '../platform-model/profiles';
 import type { ObjectNode } from '../export-parser/model';
 import type { CodeSection, TriggerBody, TypeRef, VariableDecl } from '../cal-parser/ast';
 import { discoverSources } from './discover';
+import { runCops } from '../analyzers/cops';
+import { actionToSeverity, COP_RULE_BY_ID, copHelpUri, RuleInfo } from '../analyzers/rules';
+import { ruleCatalog } from './ruleset';
 import { CONFIG_FILE, loadConfig, LoadedConfig, locateConfigProblem } from './config';
 
 /** Hard per-file limit (§9.2: payload sizes). Larger files are reported, not parsed. */
@@ -56,6 +59,8 @@ export interface ProjectAnalysis {
   coverage: Coverage;
   snapshotId: string;
   targetProfile: string;
+  /** Rule catalogue with effective actions for this project (S06). */
+  rules: RuleInfo[];
 }
 
 export interface AnalyzeOptions {
@@ -190,6 +195,29 @@ function configDiagnostics(root: string, loaded: LoadedConfig, uriFor: (p: strin
     const span = loaded.syntaxErrorOffset !== undefined && p.path === '' ? { start: loaded.syntaxErrorOffset, end: loaded.syntaxErrorOffset } : locateConfigProblem(file.text, p.path);
     return fileDiagnostic(file, { id: 'CAL0007', severity: 'error', category: 'core', message: p.message, start: span.start, end: span.end });
   });
+}
+
+/** Ruleset problems are configuration errors located in the ruleset file (ANA-006). */
+function rulesetDiagnostics(loaded: LoadedConfig, uriFor: (p: string) => string): CalDiagnostic[] {
+  const rs = loaded.ruleset;
+  if (!rs?.problems.length) return [];
+  const file = sourceFileFromText(rs.rawText ?? '', { uri: uriFor(rs.absolutePath), path: rs.absolutePath, relativePath: rs.relativePath.replace(/\\/g, '/') });
+  return rs.problems.map((p) => fileDiagnostic(file, { id: 'CAL0007', severity: 'error', category: 'core', message: p.message, start: p.start, end: p.end }));
+}
+
+/** Effective actions: `None` drops a cop finding; core rules can only be raised (or coverage hidden). */
+function applyRuleActions(diagnostics: CalDiagnostic[], rules: Map<string, RuleInfo>): CalDiagnostic[] {
+  const out: CalDiagnostic[] = [];
+  for (const d of diagnostics) {
+    const rule = rules.get(d.id.toUpperCase());
+    if (!rule || rule.source === 'product') {
+      out.push(d);
+      continue;
+    }
+    if (rule.effectiveAction === 'None') continue;
+    out.push({ ...d, severity: actionToSeverity(rule.effectiveAction) });
+  }
+  return out;
 }
 
 const yieldToEventLoop = () => new Promise<void>((r) => setImmediate(r));
@@ -392,6 +420,23 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   }
   opts.onProgress?.({ phase: 'bind', done: bound, total: index.size });
 
+  // optional cops and effective rule actions (S06, ANA-005/ANA-007)
+  const rules = ruleCatalog(config.analysis, loaded.ruleset);
+  const ruleById = new Map(rules.map((r) => [r.id.toUpperCase(), r]));
+  const activeCops = new Set(rules.filter((r) => r.analyzer !== 'core' && r.effectiveAction !== 'None').map((r) => r.id));
+  for (const fa of files) {
+    if (activeCops.size && fa.bind && fa.parse) {
+      for (const f of runCops(fa.file.text, fa.parse.objects[0], activeCops)) {
+        const rule = COP_RULE_BY_ID.get(f.id)!;
+        const d = fileDiagnostic(fa.file, { id: f.id, message: f.message, start: f.start, end: f.end, severity: 'info', category: rule.category });
+        d.confidence = rule.confidence;
+        d.helpUri = copHelpUri(f.id);
+        fa.diagnostics.push(d);
+      }
+    }
+    fa.diagnostics = applyRuleActions(fa.diagnostics, ruleById);
+  }
+
   const coverage: Coverage = {
     status: 'complete-for-supported-scope',
     filesDiscovered: total,
@@ -434,7 +479,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     }),
   ).slice(0, 32);
 
-  const diagnostics = sortDiagnostics([...configDiagnostics(root, loaded, uriFor), ...files.flatMap((f) => f.diagnostics)]);
+  const diagnostics = sortDiagnostics([...configDiagnostics(root, loaded, uriFor), ...rulesetDiagnostics(loaded, uriFor), ...files.flatMap((f) => f.diagnostics)]);
   opts.parseCache?.prune();
-  return { root, loaded, files, index, diagnostics, coverage, snapshotId, targetProfile };
+  return { root, loaded, files, index, diagnostics, coverage, snapshotId, targetProfile, rules };
 }

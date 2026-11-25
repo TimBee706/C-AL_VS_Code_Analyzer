@@ -10,3 +10,4 @@ export * from './symbols';
 export * from './binder/binder';
 export * from './analyzers/diagnostics';
 export * from './engine';
+export * from './analyzers/rules';

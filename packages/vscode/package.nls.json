@@ -4,5 +4,8 @@
   "command.rebuildSymbolPackages": "Rebuild Symbol Packages",
   "command.showSymbolStatus": "Show Symbol Status",
   "config.debounce": "Delay in milliseconds before live analysis runs after an edit (recommended 250–400).",
-  "untrusted.description": "In untrusted workspaces C/AL files are analysed read-only; setup and symbol package creation (which write files) are disabled. Project code is never executed."
+  "untrusted.description": "In untrusted workspaces C/AL files are analysed read-only; setup and symbol package creation (which write files) are disabled. Project code is never executed.",
+  "command.configureAnalyzers": "Configure Analyzers",
+  "command.configureRule": "Configure Rule",
+  "command.openRuleset": "Open Ruleset"
 }

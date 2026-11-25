@@ -15,7 +15,7 @@ function project(objects: Record<string, string>, version = 'NAV2018'): string {
   for (const [name, text] of Object.entries(objects)) writeCp850(path.join(root, 'Objects', name), crlf(text));
   writeFileSync(
     path.join(root, 'calconfig.json'),
-    JSON.stringify({ schemaVersion: 1, target: { version, build: null }, sources: { include: ['Objects/**/*.txt'], encoding: 'cp850' } }),
+    JSON.stringify({ schemaVersion: 1, target: { version, build: null }, sources: { include: ['Objects/**/*.txt'], encoding: 'cp850' }, analysis: { enabled: false } }), // core rules only
   );
   return root;
 }

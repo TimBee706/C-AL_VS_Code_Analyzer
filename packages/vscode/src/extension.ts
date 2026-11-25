@@ -11,7 +11,13 @@ import {
   PackageLockedError,
   PackagePolicyError,
   PROFILES,
+  KNOWN_ANALYZERS,
+  PRESETS,
   removeToolOwnedDirectory,
+  RULE_ACTIONS,
+  ruleCatalog,
+  RuleAction,
+  RuleInfo,
   symbolPackageStatus,
 } from '@cal-workbench/core';
 
@@ -352,6 +358,137 @@ async function showSymbolStatus(): Promise<void> {
 // ---------------------------------------------------------------------------------------------
 // Language client
 
+// ---------------------------------------------------------------------------------------------
+// Analyzer and rule configuration (S06, ANA-007/ANA-009): the UI writes the versioned project
+// files calconfig.json and cal.ruleset.json; there is no second, hidden rule store.
+
+const DEFAULT_RULESET = 'cal.ruleset.json';
+
+function readJson(file: string): Record<string, unknown> | undefined {
+  try {
+    const v = JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, ''));
+    return typeof v === 'object' && v && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeJson(file: string, value: unknown): void {
+  writeFileSync(file, JSON.stringify(value, null, 2) + '\n', 'utf8');
+}
+
+/** Reads calconfig.json for editing; refuses to overwrite a file that is not valid JSON. */
+function editableConfig(root: string): Record<string, unknown> | undefined {
+  const cfg = readJson(path.join(root, CONFIG_FILE));
+  if (!cfg) void vscode.window.showErrorMessage(t('calconfig.json is not valid JSON. Fix it before changing analyzer settings.'));
+  return cfg;
+}
+
+/** Ensures `analysis.ruleset` is set and returns the ruleset path (created if missing). */
+function ensureRuleset(root: string): string | undefined {
+  const cfg = editableConfig(root);
+  if (!cfg) return undefined;
+  const analysis = (typeof cfg.analysis === 'object' && cfg.analysis ? cfg.analysis : {}) as Record<string, unknown>;
+  let rel = typeof analysis.ruleset === 'string' ? analysis.ruleset : undefined;
+  if (!rel) {
+    rel = DEFAULT_RULESET;
+    cfg.analysis = { ...analysis, ruleset: rel };
+    writeJson(path.join(root, CONFIG_FILE), cfg);
+  }
+  const file = path.join(root, rel);
+  if (!existsSync(file)) writeJson(file, { name: 'Project rules', rules: [] });
+  return file;
+}
+
+function allowedActions(rule: RuleInfo): RuleAction[] {
+  if (rule.configurable === 'any') return [...RULE_ACTIONS];
+  const rank: Record<RuleAction, number> = { None: -1, Hidden: 0, Info: 1, Warning: 2, Error: 3 };
+  return RULE_ACTIONS.filter((a) => a !== 'None' && (rank[a] >= rank[rule.defaultAction] || (a === 'Hidden' && rule.configurable === 'raise-or-hide')));
+}
+
+async function configureRule(ruleId?: string): Promise<void> {
+  const root = await pickProjectRoot(true);
+  if (!root) return;
+  const loaded = loadConfig(root);
+  const catalog = ruleCatalog(loaded.config.analysis, loaded.ruleset);
+  let rule = ruleId ? catalog.find((r) => r.id.toUpperCase() === ruleId.toUpperCase()) : undefined;
+  if (!rule) {
+    const picked = await vscode.window.showQuickPick(
+      catalog.map((r) => ({ label: r.id, description: `${r.effectiveAction} (${r.source})`, detail: `${r.analyzer} · ${r.title}`, rule: r })),
+      { title: t('C/AL: Configure rule'), placeHolder: t('Select a rule'), matchOnDetail: true },
+    );
+    if (!picked) return;
+    rule = picked.rule;
+  }
+  if (rule.source === 'analyzer-disabled') {
+    void vscode.window.showWarningMessage(t('{0} belongs to {1}, which is not enabled. Enable it with "C/AL: Configure analyzers" first.', rule.id, rule.analyzer));
+  }
+  const action = await vscode.window.showQuickPick(
+    allowedActions(rule).map((a) => ({ label: a, description: a === rule!.effectiveAction ? t('current') : undefined })),
+    {
+      title: `${rule.id} — ${rule.title}`,
+      placeHolder: rule.analyzer === 'core' ? t('Core rules can be raised but not lowered or disabled.') : rule.description,
+    },
+  );
+  if (!action) return;
+  const file = ensureRuleset(root);
+  if (!file) return;
+  const rs = readJson(file);
+  if (!rs) {
+    void vscode.window.showErrorMessage(t('{0} is not valid JSON. Fix it before changing rules.', path.basename(file)));
+    return;
+  }
+  const rules = (Array.isArray(rs.rules) ? rs.rules : []) as { id?: string; action?: string }[];
+  const existing = rules.find((r) => typeof r.id === 'string' && r.id.toUpperCase() === rule!.id.toUpperCase());
+  if (existing) existing.action = action.label;
+  else rules.push({ id: rule.id, action: action.label });
+  rs.rules = rules;
+  writeJson(file, rs);
+  output.info(`[rules] ${rule.id} → ${action.label} (${path.relative(root, file)})`);
+  await client?.sendRequest('calWorkbench/reanalyze');
+  const open = t('Open ruleset');
+  if ((await vscode.window.showInformationMessage(t('{0} set to {1} in {2}.', rule.id, action.label, path.relative(root, file)), open)) === open) {
+    await vscode.window.showTextDocument(vscode.Uri.file(file));
+  }
+}
+
+async function configureAnalyzers(): Promise<void> {
+  const root = await pickProjectRoot(true);
+  if (!root) return;
+  const loaded = loadConfig(root);
+  const preset = await vscode.window.showQuickPick(
+    PRESETS.map((p) => ({ label: p, description: p === loaded.config.analysis.preset ? t('current') : undefined })),
+    { title: t('C/AL: Configure analyzers (1/2)'), placeHolder: t('Preset for optional cops; core diagnostics are always active') },
+  );
+  if (!preset) return;
+  const selected = await vscode.window.showQuickPick(
+    KNOWN_ANALYZERS.map((a) => ({ label: a, picked: loaded.config.analysis.enabled && loaded.config.analysis.analyzers.includes(a) })),
+    { title: t('C/AL: Configure analyzers (2/2)'), placeHolder: t('Enabled cops (none selected = cops off; core diagnostics stay on)'), canPickMany: true },
+  );
+  if (!selected) return;
+  const cfg = editableConfig(root);
+  if (!cfg) return;
+  const analysis = (typeof cfg.analysis === 'object' && cfg.analysis ? cfg.analysis : {}) as Record<string, unknown>;
+  cfg.analysis = { ...analysis, preset: preset.label, enabled: selected.length > 0, analyzers: selected.map((s) => s.label) };
+  writeJson(path.join(root, CONFIG_FILE), cfg);
+  output.info(`[rules] preset ${preset.label}, analyzers ${selected.map((s) => s.label).join(', ') || '(none)'}`);
+  await client?.sendRequest('calWorkbench/reanalyze');
+}
+
+async function openRuleset(): Promise<void> {
+  const root = await pickProjectRoot(true);
+  if (!root) return;
+  const loaded = loadConfig(root);
+  if (loaded.ruleset && existsSync(loaded.ruleset.absolutePath)) {
+    await vscode.window.showTextDocument(vscode.Uri.file(loaded.ruleset.absolutePath));
+    return;
+  }
+  const create = t('Create');
+  if ((await vscode.window.showInformationMessage(t('No ruleset is configured. Create {0}?', DEFAULT_RULESET), create)) !== create) return;
+  const file = ensureRuleset(root);
+  if (file) await vscode.window.showTextDocument(vscode.Uri.file(file));
+}
+
 async function startClient(): Promise<void> {
   if (client) return;
   const roots = projectRoots();
@@ -363,7 +500,13 @@ async function startClient(): Promise<void> {
   };
   const clientOptions: LanguageClientOptions = {
     documentSelector: [{ scheme: 'file', language: 'cal' }],
-    synchronize: { fileEvents: [vscode.workspace.createFileSystemWatcher('**/*.{txt,TXT}'), vscode.workspace.createFileSystemWatcher(`**/${CONFIG_FILE}`)] },
+    synchronize: {
+      fileEvents: [
+        vscode.workspace.createFileSystemWatcher('**/*.{txt,TXT}'),
+        vscode.workspace.createFileSystemWatcher(`**/${CONFIG_FILE}`),
+        vscode.workspace.createFileSystemWatcher('**/*.ruleset.json'),
+      ],
+    },
     initializationOptions: { debounceMs: vscode.workspace.getConfiguration('calWorkbench').get<number>('liveAnalysis.debounceMs', 300) },
     outputChannel: output,
   };
@@ -379,6 +522,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('calWorkbench.createSymbolPackages', () => createPackages(false)),
     vscode.commands.registerCommand('calWorkbench.rebuildSymbolPackages', () => createPackages(true)),
     vscode.commands.registerCommand('calWorkbench.showSymbolStatus', showSymbolStatus),
+    vscode.commands.registerCommand('calWorkbench.configureRule', (id?: string) => configureRule(typeof id === 'string' ? id : undefined)),
+    vscode.commands.registerCommand('calWorkbench.configureAnalyzers', configureAnalyzers),
+    vscode.commands.registerCommand('calWorkbench.openRuleset', openRuleset),
     vscode.workspace.onDidOpenTextDocument((d) => void maybeAssignLanguage(d)),
     vscode.workspace.onWillSaveTextDocument(warnOnSave),
     vscode.workspace.onDidChangeWorkspaceFolders(() => void startClient()),

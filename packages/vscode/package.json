@@ -63,6 +63,21 @@
         "command": "calWorkbench.showSymbolStatus",
         "title": "%command.showSymbolStatus%",
         "category": "C/AL"
+      },
+      {
+        "command": "calWorkbench.configureAnalyzers",
+        "title": "%command.configureAnalyzers%",
+        "category": "C/AL"
+      },
+      {
+        "command": "calWorkbench.configureRule",
+        "title": "%command.configureRule%",
+        "category": "C/AL"
+      },
+      {
+        "command": "calWorkbench.openRuleset",
+        "title": "%command.openRuleset%",
+        "category": "C/AL"
       }
     ],
     "configuration": {
@@ -81,6 +96,10 @@
       {
         "fileMatch": "calconfig.json",
         "url": "./schemas/calconfig.schema.json"
+      },
+      {
+        "fileMatch": "*.ruleset.json",
+        "url": "./schemas/cal.ruleset.schema.json"
       }
     ]
   },

@@ -1,0 +1,107 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "C/AL Workbench ruleset",
+  "description": "Project ruleset (cal.ruleset.json). Core rules can be raised but not lowered or disabled.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "action"
+        ],
+        "properties": {
+          "id": {
+            "enum": [
+              "CAL0001",
+              "CAL0002",
+              "CAL0003",
+              "CAL0004",
+              "CAL0005",
+              "CAL0006",
+              "CAL0007",
+              "CAL0008",
+              "CAL0011",
+              "CAL0013",
+              "CAL0012",
+              "CAL0010",
+              "CAL0101",
+              "CAL0102",
+              "CAL0103",
+              "CAL0104",
+              "CAL0105",
+              "CAL0106",
+              "CAL0107",
+              "CAL0108",
+              "CAL0109",
+              "CAL0110",
+              "CAL0111",
+              "CAL9001",
+              "CAL9002",
+              "CAL9003",
+              "CC0001",
+              "CC0002",
+              "QC0001"
+            ],
+            "markdownEnumDescriptions": [
+              "**core** · Invalid export structure (default Error)",
+              "**core** · More than one object in a file (default Error)",
+              "**core** · File contains no C/AL object (default Warning)",
+              "**core** · Duplicate object identity (default Error)",
+              "**core** · File could not be read (default Error)",
+              "**core** · Character cannot be saved as CP850 (default Warning)",
+              "**core** · Invalid project configuration (default Error)",
+              "**core** · File does not look like CP850 (possible UTF-8) (default Warning)",
+              "**core** · Object type not available in the target profile (default Warning)",
+              "**core** · Data type or attribute not available in the target profile (default Warning)",
+              "**core** · Event attribute not available in the target profile (default Warning)",
+              "**core** · C/AL syntax error (default Error)",
+              "**core** · Unknown field or method on record (default Error)",
+              "**core** · Referenced object not found in project (default Error)",
+              "**core** · Unknown procedure on object (default Error)",
+              "**core** · Procedure is LOCAL and not accessible (default Error)",
+              "**core** · Wrong number of arguments (default Error)",
+              "**core** · VAR parameter needs a variable (default Error)",
+              "**core** · Unknown option member (default Error)",
+              "**core** · Literal of incompatible type assigned (default Error)",
+              "**core** · Text literal longer than the target (default Warning)",
+              "**core** · EXIT with a value in a procedure without return value (default Error)",
+              "**core** · Invalid indexing (default Error)",
+              "**core** · Name not resolved by the current model (analysis boundary) (default Info)",
+              "**core** · Section analysed structurally only (analysis boundary) (default Info)",
+              "**core** · External/dynamic type: members not checked (analysis boundary) (default Info)",
+              "**CALCodeCop** · Unused local variable (default Info)",
+              "**CALCodeCop** · Empty IF branch without side effects (default Info)",
+              "**CALQualityCop** · Unused global variable (default Info)"
+            ]
+          },
+          "action": {
+            "enum": [
+              "Error",
+              "Warning",
+              "Info",
+              "Hidden",
+              "None"
+            ]
+          },
+          "justification": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

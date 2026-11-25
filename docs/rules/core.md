@@ -1,7 +1,9 @@
 # Core diagnostics
 
 Core diagnostics come from parsing and binding. They are always active and cannot be disabled or
-downgraded by rulesets (ANA-001, ANA-008). Optional cops (`CALCodeCop`, …) are not implemented yet.
+downgraded by rulesets (ANA-001, ANA-008); a ruleset may raise them (e.g. `CAL0109` → `Error`).
+Coverage boundaries (`CAL9xxx`) may also be set to `Hidden`; their coverage counters stay unchanged.
+Optional cops are listed in [cops.md](cops.md).
 
 | ID | Severity | Meaning |
 |---|---|---|
