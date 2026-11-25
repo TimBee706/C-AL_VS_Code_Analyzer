@@ -56,25 +56,46 @@ function mentions(text: string, name: string): number {
   return text.match(re)?.length ?? 0;
 }
 
+/**
+ * Pre-order walk over AST objects with an explicit stack: generated code with very deep or long
+ * operator chains must not overflow the call stack (S10 fuzzing). `visit` returns false to skip
+ * the children of a node, or 'stop' to end the walk.
+ */
+function walkNodes(root: unknown, visit: (node: { kind?: string; name?: string }) => boolean | 'stop'): void {
+  const stack: unknown[] = [root];
+  while (stack.length) {
+    const x = stack.pop();
+    if (!x || typeof x !== 'object') continue;
+    if (Array.isArray(x)) {
+      for (let i = x.length - 1; i >= 0; i--) stack.push(x[i]);
+      continue;
+    }
+    const r = visit(x as { kind?: string; name?: string });
+    if (r === 'stop') return;
+    if (r === false) continue;
+    const values = Object.values(x);
+    for (let i = values.length - 1; i >= 0; i--) if (values[i] && typeof values[i] === 'object') stack.push(values[i]);
+  }
+}
+
 /** True when the expression only reads variables/literals: no calls, members or procedure names. */
 function sideEffectFree(e: Expression, procedureNames: Set<string>): boolean {
   let ok = true;
-  const walk = (x: unknown): void => {
-    if (!ok || !x || typeof x !== 'object') return;
-    if (Array.isArray(x)) return x.forEach(walk);
-    const node = x as { kind?: string; name?: string };
+  walkNodes(e, (node) => {
     if (node.kind === 'call' || node.kind === 'member' || node.kind === 'scope' || node.kind === 'index') {
       ok = false;
-      return;
+      return 'stop';
     }
     if (node.kind === 'ident' && typeof node.name === 'string') {
       const n = node.name.toUpperCase();
-      if (procedureNames.has(n) || GLOBAL_FUNCTIONS.has(n)) ok = false;
-      return;
+      if (procedureNames.has(n) || GLOBAL_FUNCTIONS.has(n)) {
+        ok = false;
+        return 'stop';
+      }
+      return false;
     }
-    for (const v of Object.values(node)) if (v && typeof v === 'object') walk(v);
-  };
-  walk(e);
+    return true;
+  });
   return ok;
 }
 
@@ -82,14 +103,10 @@ const isEmpty = (s: Statement | undefined): boolean => !s || s.kind === 'empty' 
 
 function forEachIf(stmt: Statement | undefined, f: (s: IfStmt) => void): void {
   if (!stmt || typeof stmt !== 'object') return;
-  const walk = (x: unknown): void => {
-    if (!x || typeof x !== 'object') return;
-    if (Array.isArray(x)) return x.forEach(walk);
-    const node = x as { kind?: string };
+  walkNodes(stmt, (node) => {
     if (node.kind === 'if') f(node as IfStmt);
-    for (const v of Object.values(node)) if (v && typeof v === 'object') walk(v);
-  };
-  walk(stmt);
+    return true;
+  });
 }
 
 /**

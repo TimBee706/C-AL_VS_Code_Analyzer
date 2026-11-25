@@ -647,9 +647,7 @@ export class CalParser {
   parseExpression(): Expression {
     if (++this.depth > MAX_DEPTH) {
       this.depth--;
-      const t = this.peek();
-      this.error('Expression nesting too deep; analysis limit reached.', t.start, t.end);
-      throw new RecoverableParseError();
+      this.tooDeep();
     }
     try {
       return this.parseRelational();
@@ -659,6 +657,18 @@ export class CalParser {
     } finally {
       this.depth--;
     }
+  }
+
+  /**
+   * Analysis limit for nesting and chain length (MAX_DEPTH): reports once, skips the rest of the
+   * statement and unwinds to the enclosing expression. Without the skip each remaining '(' would
+   * start another call postfix and build an unbounded chain (S10 fuzzing).
+   */
+  private tooDeep(): never {
+    const t = this.peek();
+    this.error('Expression nesting too deep; analysis limit reached.', t.start, t.end);
+    this.syncTo([';'], ['END']);
+    throw new RecoverableParseError();
   }
 
   private parseRelational(): Expression {
@@ -701,8 +711,17 @@ export class CalParser {
     const t = this.peek();
     if ((t.kind === 'keyword' && t.value === 'NOT') || (t.kind === 'operator' && (t.value === '-' || t.value === '+'))) {
       this.next();
-      const operand = this.parseUnary();
-      return { kind: 'unary', operator: t.value, operand, start: t.start, end: this.lastEnd };
+      // unary chains count toward the nesting limit like parentheses
+      if (++this.depth > MAX_DEPTH) {
+        this.depth--;
+        this.tooDeep();
+      }
+      try {
+        const operand = this.parseUnary();
+        return { kind: 'unary', operator: t.value, operand, start: t.start, end: this.lastEnd };
+      } finally {
+        this.depth--;
+      }
     }
     return this.parsePostfix();
   }
@@ -731,7 +750,9 @@ export class CalParser {
 
   private parsePostfix(): Expression {
     let expr = this.parsePrimary();
-    while (true) {
+    for (let links = 0; ; links++) {
+      // `a.b.c...`, `f()()...`, `a[1][1]...` build left-deep trees; bound them like nesting
+      if (links > MAX_DEPTH) this.tooDeep();
       if (this.isPunct('.')) {
         this.next();
         const t = this.peek();

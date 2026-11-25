@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "description": "C/AL Workbench: database-free static analysis and language services for C/AL text exports (Dynamics NAV RTC generation).",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "workspaces": [
     "packages/core",
     "packages/cli",
@@ -18,7 +18,8 @@
     "typecheck": "tsc -b packages/core packages/cli packages/language-server && tsc -p packages/vscode --noEmit",
     "test": "npm run build && vitest run",
     "test:unit": "vitest run",
-    "clean": "node scripts/clean.mjs"
+    "clean": "node scripts/clean.mjs",
+    "release": "npm run build && node scripts/release.mjs"
   },
   "devDependencies": {
     "@types/node": "22.20.5",

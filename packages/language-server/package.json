@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "C/AL Workbench language server (LSP) on top of the shared analysis core.",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "main": "dist/server.js",
   "files": [
     "dist"

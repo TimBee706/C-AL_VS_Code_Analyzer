@@ -62,6 +62,14 @@ Konfiguration: `calconfig.json` im Projektstamm ([Schema](packages/vscode/schema
 Generierte Ordner `.calpackages/` und `.calbuild/` enthalten Quellnamen und Signaturen: als vertrauliche
 Projektartefakte behandeln und nicht versionieren.
 
+## Release, Lizenz und Deinstallation
+
+- Status: **0.1.0 Preview** – keine 1.0-Freigabe, offene Gates in [docs/release/gates.md](docs/release/gates.md).
+- Artefakte: `npm run release` erzeugt `artifacts/<version>/` mit Einzeldatei-CLI `calcheck-<version>.cjs`
+  (nur Node.js 22.12+ nötig), `cal-workbench-<version>.vsix`, `THIRD-PARTY-NOTICES.md`, `SHA256SUMS`, `release.json`.
+- Lizenzen gebündelter Pakete: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Projektlizenz: [MIT](LICENSE).
+- Deinstallation und vom Werkzeug angelegte Dateien: [docs/uninstall.md](docs/uninstall.md). Änderungen: [CHANGELOG.md](CHANGELOG.md).
+
 ## Technical reference (English)
 
 | Package | Purpose |
