@@ -23,7 +23,8 @@ const KNOWN_SECTIONS = new Set([
   'RDLDATA', 'WORDLAYOUT', 'ACTIONS', 'MENUITEMS', 'ORDERBY',
 ]);
 
-const PROPERTY_START = /^[A-Za-z][A-Za-z0-9 \-]*?=/;
+/** `Name=`, also XMLport trigger names such as `Export::OnAfterGetRecord=`. */
+const PROPERTY_START = /^[A-Za-z][A-Za-z0-9 \-]*?(?:::[A-Za-z][A-Za-z0-9]*)?=/;
 
 class ExportScanner {
   i = 0;

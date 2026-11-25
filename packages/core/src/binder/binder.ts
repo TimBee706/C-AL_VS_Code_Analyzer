@@ -13,10 +13,12 @@ import type { SourceFile } from '../source-model/source-file';
 import type { Range } from '../source-model/line-map';
 import type { CalDiagnostic } from '../analyzers/diagnostics';
 import { objectRefsOf } from '../symbols/object-refs';
+import { parseStandaloneExpression } from '../cal-parser/parser';
 import { helpUriFor } from '../analyzers/diagnostics';
 import {
   CODEUNIT_METHODS,
   GLOBAL_FUNCTIONS,
+  OBJECT_NAMESPACES,
   RECORD_FIELD_ARGUMENTS,
   RECORD_METHODS,
 } from '../platform-model/builtins';
@@ -43,6 +45,8 @@ export interface BindCoverage {
   unsupportedConstructs: number;
   missingExternalMetadata: number;
   unresolvedStaticReferences: number;
+  /** Expression properties (SourceExpr) that were parsed and bound (subtracted from the parser count). */
+  boundProperties: number;
 }
 
 export interface BindResult {
@@ -92,13 +96,14 @@ function lookups(o: ObjectSymbol) {
 }
 
 /**
- * Binds names in Table and Codeunit code (S01 scope; ADR-0005). Unknown receivers propagate as
+ * Binds names in the code of all object types (S01: Table/Codeunit; S04: Page, Report, XMLport,
+ * Query, Form, Dataport with their implicit contexts; ADR-0004). Unknown receivers propagate as
  * `unknown` without follow-up errors (PKG-009, LNG-016).
  */
 export class Binder {
   private readonly references: Reference[] = [];
   private readonly diagnostics: CalDiagnostic[] = [];
-  private readonly coverage: BindCoverage = { unresolvedNames: 0, unsupportedConstructs: 0, missingExternalMetadata: 0, unresolvedStaticReferences: 0 };
+  private readonly coverage: BindCoverage = { unresolvedNames: 0, unsupportedConstructs: 0, missingExternalMetadata: 0, unresolvedStaticReferences: 0, boundProperties: 0 };
   private readonly self: ObjectSymbol;
 
   constructor(
@@ -138,30 +143,8 @@ export class Binder {
 
   bind(): BindResult {
     this.bindStaticObjectRefs();
-    if (this.node.type !== 'Table' && this.node.type !== 'Codeunit') {
-      // Declarations and object references are checked; trigger/procedure bodies are not bound yet (S04).
-      for (const section of this.node.sections) {
-        if (section.kind !== 'code' || !section.code) continue;
-        for (const v of section.code.variables) this.checkDeclaredType(v.type);
-        for (const p of section.code.procedures) {
-          for (const param of p.parameters) this.checkDeclaredType(param.type);
-          if (p.returnType) this.checkDeclaredType(p.returnType);
-          for (const v of p.variables) this.checkDeclaredType(v.type);
-        }
-      }
-      if (!this.hasCode()) return this.result();
-      this.coverage.unsupportedConstructs++;
-      this.report(
-        'CAL9002',
-        'info',
-        'coverage',
-        `${this.node.type} code (triggers and procedures) is not bound or type-checked in this release; declarations and object references are.`,
-        this.node.nameSpan,
-      );
-      return this.result();
-    }
-    const tableCtx: RecordCtx | undefined =
-      this.node.type === 'Table' ? { type: { kind: 'record', tableId: this.node.id }, table: this.self, status: this.self.extraction === 'complete' ? 'found' : 'partial' } : undefined;
+    this.objectImplicits = this.buildObjectImplicits();
+    const objectRecord = this.objectRecordCtx();
     const globals = lookups(this.self).globals;
 
     for (const section of this.node.sections) {
@@ -173,30 +156,134 @@ export class Binder {
       if (section.kind === 'code' && section.code) {
         const code = section.code;
         for (const v of code.variables) this.checkDeclaredType(v.type);
-        for (const p of code.procedures) this.bindProcedure(p, tableCtx, globals);
+        for (const p of code.procedures) this.bindProcedure(p, objectRecord, globals);
       }
-      if (section.kind === 'properties') {
-        for (const prop of section.properties ?? []) this.bindTriggerProperty(prop, tableCtx, globals);
+      if (section.kind === 'properties' && section.name === 'PROPERTIES') {
+        for (const prop of section.properties ?? []) this.bindTriggerProperty(prop, objectRecord, globals);
+      }
+      if (section.kind === 'nested') {
+        // REQUESTPAGE / REQUESTFORM properties (OnOpenPage, OnInit, ...): no record context
+        for (const inner of section.sections ?? []) {
+          if (inner.kind === 'properties') for (const prop of inner.properties ?? []) this.bindTriggerProperty(prop, undefined, globals);
+        }
       }
       if (section.kind === 'fields') {
-        for (const f of section.fields ?? []) for (const prop of f.properties) this.bindTriggerProperty(prop, tableCtx, globals);
+        for (const f of section.fields ?? []) for (const prop of f.properties) this.bindTriggerProperty(prop, objectRecord, globals);
       }
       if (section.kind === 'keys') {
-        for (const k of section.keys ?? []) for (const prop of k.properties) this.bindTriggerProperty(prop, tableCtx, globals);
+        for (const k of section.keys ?? []) for (const prop of k.properties) this.bindTriggerProperty(prop, objectRecord, globals);
       }
     }
+
+    // controls, actions, data items, columns, ... (S04: element contexts)
+    this.node.elements.forEach((el, i) => {
+      const ctx = this.elementRecordCtx(i, objectRecord);
+      for (const prop of el.properties) {
+        if (prop.trigger) this.bindTriggerProperty(prop, ctx, globals);
+        else if (prop.name.toUpperCase() === 'SOURCEEXPR') this.bindSourceExpr(prop, ctx, globals);
+      }
+    });
     return this.result();
   }
 
-  /** Whether the object has trigger or procedure code (the documentation trigger does not count). */
-  private hasCode(): boolean {
-    const props = (list: PropertyNode[] | undefined): boolean => (list ?? []).some((p) => !!p.trigger);
-    for (const section of this.node.sections) {
-      if (section.code && section.code.procedures.length > 0) return true;
-      if (props(section.properties)) return true;
-      for (const f of section.fields ?? []) if (props(f.properties)) return true;
+  /** Implicit variables of the object type (Rec/xRec, CurrPage, CurrReport, data item records, ...). */
+  private objectImplicits = new Map<string, VariableSymbol>();
+
+  private implicitVar(name: string, type: TypeInfo, typeText: string, location = this.self.location): VariableSymbol {
+    return { symbolId: `${this.self.symbolId}/implicit:${name}`, name, typeText, type, location };
+  }
+
+  private buildObjectImplicits(): Map<string, VariableSymbol> {
+    const m = new Map<string, VariableSymbol>();
+    const add = (v: VariableSymbol) => m.set(v.name.toUpperCase(), v);
+    const t = this.node.type;
+    const sourceTable = this.sourceTableId();
+    if ((t === 'Page' || t === 'Form') && sourceTable !== undefined) {
+      add(this.implicitVar('Rec', { kind: 'record', tableId: sourceTable }, `Record ${sourceTable}`));
+      add(this.implicitVar('xRec', { kind: 'record', tableId: sourceTable }, `Record ${sourceTable}`));
     }
-    return this.node.elements.some((el) => props(el.properties));
+    // Client/runtime objects whose members are not modelled yet: unknown members, no errors.
+    const runtime: Partial<Record<string, string[]>> = {
+      Page: ['CurrPage'],
+      Form: ['CurrForm'],
+      Report: ['CurrReport', 'RequestOptionsPage', 'RequestOptionsForm'],
+      XMLport: ['currXMLport'],
+      Query: ['CurrQuery'],
+      Dataport: ['CurrDataport', 'CurrFile'],
+    };
+    for (const name of runtime[t] ?? []) add(this.implicitVar(name, { kind: 'simple', name: name.toUpperCase() }, name));
+    // data items / XMLport table nodes are record variables of the object
+    for (const el of this.node.elements) {
+      const name = this.dataItemVariableName(el);
+      if (!name) continue;
+      const ref = objectRefsOf(el.properties, t)[0];
+      const loc = el.nameSpan ? { uri: this.file.uri, range: this.range(el.nameSpan) } : this.self.location;
+      if (ref?.type === 'Table' && ref.id !== undefined) add(this.implicitVar(name, { kind: 'record', tableId: ref.id }, `Record ${ref.id}`, loc));
+      else if (t === 'XMLport' && /^(Element|Attribute) Text$/i.test(el.elementType)) add(this.implicitVar(name, { kind: 'simple', name: 'TEXT' }, 'Text', loc));
+    }
+    return m;
+  }
+
+  private sourceTableId(): number | undefined {
+    const ref = objectRefsOf(
+      this.node.sections.filter((s) => s.kind === 'properties' && s.name === 'PROPERTIES').flatMap((s) => s.properties ?? []),
+      this.node.type,
+    ).find((r) => r.property.toUpperCase() === 'SOURCETABLE');
+    return ref?.id;
+  }
+
+  /** Name under which a data item (or XMLport node) is addressable in code. */
+  private dataItemVariableName(el: ObjectNode['elements'][number]): string | undefined {
+    if (el.kind === 'dataItem') {
+      if (this.node.type === 'Query') return undefined; // query data items are not variables
+      const explicit = el.properties.find((p) => p.name.toUpperCase() === 'NAME');
+      if (explicit) return explicit.value;
+      if (el.section === 'DATASET') return el.name;
+      // classic data items default to the name of their table
+      const ref = objectRefsOf(el.properties, this.node.type)[0];
+      const table = ref?.id !== undefined ? this.index.get('Table', ref.id) : undefined;
+      return table?.name;
+    }
+    if (el.kind === 'xmlNode') return el.name;
+    return undefined;
+  }
+
+  /** Record context of the object's own triggers and procedures. */
+  private objectRecordCtx(): RecordCtx | undefined {
+    if (this.node.type === 'Table') return { type: { kind: 'record', tableId: this.node.id }, table: this.self, status: this.self.extraction === 'complete' ? 'found' : 'partial' };
+    if (this.node.type === 'Page' || this.node.type === 'Form') {
+      const id = this.sourceTableId();
+      return id !== undefined ? this.recordCtx({ kind: 'record', tableId: id }) : undefined;
+    }
+    return undefined;
+  }
+
+  /** Record context of an element's triggers and SourceExpr. */
+  private elementRecordCtx(i: number, objectRecord: RecordCtx | undefined): RecordCtx | undefined {
+    const els = this.node.elements;
+    const el = els[i];
+    const t = this.node.type;
+    if (t === 'Page' || t === 'Form') return el.kind === 'requestControl' ? undefined : objectRecord;
+    if (t !== 'Report' && t !== 'Dataport') return undefined;
+    if (el.kind === 'requestControl' || el.kind === 'label') return undefined;
+    // own data item, or the nearest enclosing one before it
+    for (let j = i; j >= 0; j--) {
+      const d = els[j];
+      if (d.kind !== 'dataItem') continue;
+      if (j !== i && el.section === 'DATASET' && (d.indent ?? 0) >= (el.indent ?? 0)) continue;
+      const ref = objectRefsOf(d.properties, t)[0];
+      return ref?.type === 'Table' && ref.id !== undefined ? this.recordCtx({ kind: 'record', tableId: ref.id }) : { type: { kind: 'record' }, status: 'partial' };
+    }
+    return undefined;
+  }
+
+  /** SourceExpr is a C/AL expression in the element's context (LNG-011). */
+  private bindSourceExpr(prop: PropertyNode, ctx: RecordCtx | undefined, globals: Map<string, VariableSymbol>): void {
+    if (!prop.value) return;
+    const res = parseStandaloneExpression(this.file.text, prop.valueSpan.start, prop.valueSpan.end);
+    if (res.errors.length > 0) return; // stays counted as an unanalysed property
+    this.coverage.boundProperties++;
+    this.visit(res.node, this.newScope(ctx), globals);
   }
 
   /** SourceTable, DataItemTable, RunObject, CardPageID, ... in object properties and elements (S03). */
@@ -240,7 +327,7 @@ export class Binder {
   }
 
   private newScope(tableCtx: RecordCtx | undefined): Scope {
-    const implicit = new Map<string, VariableSymbol>();
+    const implicit = new Map<string, VariableSymbol>(this.objectImplicits);
     if (this.node.type === 'Table') {
       const loc = this.self.location;
       for (const name of ['Rec', 'xRec']) {
@@ -303,7 +390,7 @@ export class Binder {
         });
       }
     }
-    this.bindTrigger(prop.trigger, scope, globals, `${this.self.symbolId}/trigger:${prop.name.toUpperCase()}`);
+    this.bindTrigger(prop.trigger, scope, globals, `${this.self.symbolId}/trigger:${prop.name.toUpperCase()}@${prop.start}`);
   }
 
   private bindTrigger(t: TriggerBody, scope: Scope, globals: Map<string, VariableSymbol>, parentId: string): void {
@@ -453,7 +540,13 @@ export class Binder {
       this.addRef(id, target);
       return { type: proc.returnType ?? UNKNOWN, target };
     }
-    // 7. system functions
+    // 7. object-type namespaces (CODEUNIT.RUN, PAGE.RUNMODAL, ...): members not modelled yet
+    if (!id.quoted && OBJECT_NAMESPACES.has(upper) && upper !== 'DATABASE') {
+      const target: SymbolTarget = { kind: 'builtin', name: upper };
+      this.addRef(id, target);
+      return { type: { kind: 'simple', name: upper }, target };
+    }
+    // 8. system functions
     if (!id.quoted && GLOBAL_FUNCTIONS.has(upper)) {
       const target: SymbolTarget = { kind: 'builtin', name: upper };
       this.addRef(id, target);
@@ -550,10 +643,26 @@ export class Binder {
         if (obj.type.kind === 'array') return { type: obj.type.element };
         return { type: UNKNOWN };
       }
-      case 'scope':
-        // Option member access (Type::Item, "Table".Field::Member): validated in S05.
+      case 'scope': {
+        // CODEUNIT::"Sales-Post", DATABASE::Customer, PAGE::"Customer Card": static object references
+        const left = e.left;
+        const ns = left.kind === 'ident' && !left.quoted ? OBJECT_NAMESPACES.get(left.name.toUpperCase()) : undefined;
+        if (ns && left.kind === 'ident') {
+          this.addRef(left, { kind: 'builtin', name: left.name.toUpperCase() });
+          const target = /^\d+$/.test(e.member.name) ? this.index.get(ns, Number(e.member.name)) : this.index.getByName(ns, e.member.name);
+          if (target) this.addRef(e.member, { kind: 'object', object: target });
+          else {
+            this.coverage.unresolvedStaticReferences++;
+            this.report('CAL0102', 'error', 'core', `${ns} "${e.member.name}" is not part of the project.`, e.member);
+          }
+          return { type: { kind: 'simple', name: 'INTEGER' } };
+        }
+        // Option member access (Type::Item, "Table".Field::Member): the left side is bound, the
+        // member itself is validated in S05.
+        this.visit(e.left, scope, globals);
         this.coverage.unsupportedConstructs++;
         return { type: UNKNOWN };
+      }
       case 'unary':
         this.visit(e.operand, scope, globals);
         return { type: UNKNOWN };

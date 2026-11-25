@@ -32,6 +32,7 @@ describe('S03 object types, NAV 2013+ layout (LNG-001, LNG-012)', () => {
     expect(errorsOf(a)).toEqual([]);
     expect(a.diagnostics.filter((d) => d.severity === 'warning')).toEqual([]);
     expect(a.index.all().map((o) => `${o.key}:${o.extraction}`).sort()).toEqual([
+      'Codeunit:50000:complete',
       'Codeunit:50001:complete',
       'MenuSuite:1090:complete',
       'Page:50000:complete',
@@ -59,8 +60,8 @@ describe('S03 object types, NAV 2013+ layout (LNG-001, LNG-012)', () => {
     const part = page.elements.find((e) => e.elementType === 'Part')!;
     expect(part.objectRef).toMatchObject({ type: 'Page', id: 50000 });
     const refs = a.files.find((f) => f.file.relativePath === 'Objects/PAG50001.TXT')!.bind!.references.filter((r) => r.target.kind === 'object');
-    // SourceTable, CardPageID (by name), RunObject, PagePartID
-    expect(refs.map((r) => (r.target.kind === 'object' ? r.target.object.key : '')).sort()).toEqual(['Page:50000', 'Page:50000', 'Report:50000', 'Table:50000']);
+    // SourceTable, CardPageID (by name), RunObject, PagePartID; S04: CODEUNIT::"CW Customer Mgt." in OnAction
+    expect(refs.map((r) => (r.target.kind === 'object' ? r.target.object.key : '')).sort()).toEqual(['Codeunit:50000', 'Page:50000', 'Page:50000', 'Report:50000', 'Table:50000']);
   });
 
   it('models report data items, columns, request page and labels; RDLDATA stays a payload (LNG-013)', async () => {
@@ -223,7 +224,7 @@ describe('S03 symbol packages over all object types (PKG-003, PKG-006)', () => {
     expect(results.some((r) => r.status === 'fulfilled')).toBe(true);
     const dir = path.join(root, '.calpackages');
     const manifest = readManifest(dir)!;
-    expect(readSymbolPackage(dir, manifest)!.objects).toHaveLength(8);
+    expect(readSymbolPackage(dir, manifest)!.objects).toHaveLength(9);
   });
 
   it('cancelling during binding keeps the previous generation', async () => {
@@ -244,12 +245,12 @@ describe('S03 incremental parsing (PKG-007)', () => {
     const root = copyFixture(S03);
     const cache = new ParseCache();
     const first = await analyzeProject({ root, parseCache: cache });
-    expect(cache.misses).toBe(8);
+    expect(cache.misses).toBe(9);
     editCp850(path.join(root, 'Objects/QUE50000.TXT'), 'CW Customer Balances', 'CW Balances');
     const second = await analyzeProject({ root, parseCache: cache });
-    expect(cache.hits).toBe(7);
-    expect(cache.misses).toBe(9);
-    expect(cache.size).toBe(8); // the old query parse was dropped
+    expect(cache.hits).toBe(8);
+    expect(cache.misses).toBe(10);
+    expect(cache.size).toBe(9); // the old query parse was dropped
     expect(obj(second, 'Query:50000').name).toBe('CW Balances');
     // same results as an uncached run
     const fresh = await analyzeProject({ root });

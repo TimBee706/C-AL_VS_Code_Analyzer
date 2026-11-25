@@ -67,3 +67,18 @@ export const GLOBAL_FUNCTIONS = new Set([
 
 /** Implicit variables per object context. */
 export const IMPLICIT_TABLE_VARIABLES = ['Rec', 'xRec', 'CurrFieldNo'];
+
+/**
+ * Object-type namespaces usable as receivers (`CODEUNIT.RUN`, `PAGE.RUNMODAL`, `REPORT.RUN`, ...) and
+ * in `TYPE::"Name"` object references; `DATABASE::` names tables (S04).
+ */
+export const OBJECT_NAMESPACES = new Map<string, 'Table' | 'Codeunit' | 'Page' | 'Report' | 'XMLport' | 'Query' | 'Form' | 'Dataport' | 'MenuSuite'>([
+  ['DATABASE', 'Table'],
+  ['CODEUNIT', 'Codeunit'],
+  ['PAGE', 'Page'],
+  ['REPORT', 'Report'],
+  ['XMLPORT', 'XMLport'],
+  ['QUERY', 'Query'],
+  ['FORM', 'Form'],
+  ['DATAPORT', 'Dataport'],
+]);

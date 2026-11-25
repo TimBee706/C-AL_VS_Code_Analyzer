@@ -3,7 +3,7 @@
 | Set | Inhalt | Herkunft | Rechte |
 |---|---|---|---|
 | `s01-basic` | Table 50000, Codeunit 50000, Page 50000, `calconfig.json` | Für dieses Projekt synthetisch geschrieben (25.11.2026) nach dem allgemein dokumentierten Aufbau von C/SIDE-Textexporten (NAV 2013–2018-Stil mit `@`-IDs). Keine Arbeitgeber-, Kunden- oder Microsoft-Objekte. | Projekteigen, frei verwendbar |
-| `s03-object-types` | Table, Page ×2, Report (DATASET, REQUESTPAGE, LABELS, RDLDATA), XMLport, Query, MenuSuite, Codeunit mit Events; Profil NAV2018 | Synthetisch (25.11.2026), NAV-2013+-Aufbau aus allgemeiner Kenntnis des Formats | Projekteigen, frei verwendbar |
+| `s03-object-types` | Table, Codeunit 50000 (wie `s01-basic`), Page ×2, Report (DATASET, REQUESTPAGE, LABELS, RDLDATA), XMLport, Query, MenuSuite, Codeunit mit Events; Profil NAV2018 | Synthetisch (25.11.2026), NAV-2013+-Aufbau aus allgemeiner Kenntnis des Formats | Projekteigen, frei verwendbar |
 | `s03-nav2009-classic` | Table, Form, klassischer Report (DATAITEMS/SECTIONS/REQUESTFORM), Dataport, Page; Profil NAV2009R2 | Synthetisch (25.11.2026), Classic-Aufbau **unverifiziert** | Projekteigen, frei verwendbar |
 
 ## Erzeugung
