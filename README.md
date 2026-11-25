@@ -20,12 +20,18 @@ npm test
 ### CLI
 
 ```bash
+node packages/cli/dist/main.js init    --project <Exportordner> --target NAV2018 # calconfig.json anlegen (nie überschreiben)
+node packages/cli/dist/main.js doctor  --project <Exportordner>              # Umgebung, Konfiguration, Kodierung, Pakete
 node packages/cli/dist/main.js check   --project <Exportordner>              # prüfen, schreibt nichts
 node packages/cli/dist/main.js symbols --project <Exportordner>              # Symbolpakete nach .calpackages/
 node packages/cli/dist/main.js build   --project <Exportordner> --format json # Pakete + .calbuild/report.json
 node packages/cli/dist/main.js symbols --status --project <Exportordner>
 node packages/cli/dist/main.js rules   --project <Exportordner>              # Regeln mit wirksamer Aktion
+node packages/cli/dist/main.js watch   --project <Exportordner>              # bei jeder Änderung neu prüfen
 ```
+
+In VS Code stehen dieselben Läufe als Tasks **calcheck: check** und **calcheck: build** (Gruppe *Build*,
+Problem-Matcher `$calcheck`) zur Verfügung; ein vorhandener Standard-Buildtask wird nicht ersetzt.
 
 Regeln: Core-Diagnosen (Syntax, Bindung, Typen) sind immer aktiv. Optionale Cops (`CALCodeCop`,
 `CALQualityCop`) steuert `analysis` in `calconfig.json` (Preset `legacy-safe`, `recommended`, `strict`)

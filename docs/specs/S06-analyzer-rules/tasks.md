@@ -7,5 +7,5 @@
 - [x] `calcheck rules`, Regelhilfe `docs/rules/cops.md`
 - [x] Editor: Analyzer/Regel konfigurieren, Ruleset öffnen, Schnellkorrektur, Schema, Neuanalyse
 - [x] Tests: Aktionen je Regel, Presets, Präzedenz, Core-Schutz, Validierung, Live = CLI (`s06-rules.test.ts`, `lsp-rules.test.ts`)
-- [ ] Regelkatalog mit Timo final abstimmen (Erstkatalog als Empfehlung umgesetzt)
+- [x] Erstkatalog von Timo freigegeben (25.11.2026: CC0001, CC0002, QC0001)
 - [ ] VS-Code-E2E der neuen Befehle (nur CI; derzeit durch GitHub-Abrechnung blockiert)

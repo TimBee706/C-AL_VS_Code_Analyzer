@@ -101,6 +101,52 @@
         "fileMatch": "*.ruleset.json",
         "url": "./schemas/cal.ruleset.schema.json"
       }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "calcheck",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "check",
+              "build"
+            ],
+            "description": "%task.command%"
+          },
+          "warningsAsErrors": {
+            "type": "boolean",
+            "description": "%task.warningsAsErrors%"
+          },
+          "strictCoverage": {
+            "type": "boolean",
+            "description": "%task.strictCoverage%"
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "calcheck",
+        "owner": "calWorkbench",
+        "source": "calcheck",
+        "fileLocation": [
+          "relative",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.+)\\((\\d+),(\\d+)\\): (error|warning|info) ([A-Z]+\\d+): (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      }
     ]
   },
   "scripts": {
