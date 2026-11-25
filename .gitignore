@@ -6,3 +6,4 @@ dist/
 .calbuild/
 coverage/
 .vscode-test/
+artifacts/

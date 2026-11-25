@@ -1,0 +1,25 @@
+{
+  "date": "2026-11-25T11:23:05.241Z",
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "memoryGiB": 15.7,
+    "node": "v22.23.5",
+    "platform": "linux"
+  },
+  "workspace": {
+    "kind": "synthetic (S03 + generated tables and codeunits)",
+    "files": 2009,
+    "bytes": 4195253,
+    "profile": "NAV2018"
+  },
+  "coldBuild": {
+    "exitCode": 0,
+    "status": "passed",
+    "wallMs": 1402,
+    "peakRssMiB": 228,
+    "objectsIndexed": 2009,
+    "errors": 0,
+    "coverage": "partial"
+  }
+}

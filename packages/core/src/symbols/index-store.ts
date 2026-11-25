@@ -37,6 +37,11 @@ export class ProjectIndex {
     return list && list.length === 1 ? list[0] : undefined;
   }
 
+  /** All indexed objects of a type with this name (more than one: ambiguous). */
+  namesakes(type: ObjectType, name: string): ObjectSymbol[] {
+    return this.byName.get(`${type}:${name.toUpperCase()}`)?.filter((o) => this.byKey.get(o.key) === o) ?? [];
+  }
+
   all(): ObjectSymbol[] {
     return [...this.byKey.values()].sort((a, b) => a.type.localeCompare(b.type) || a.id - b.id);
   }

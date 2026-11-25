@@ -8,7 +8,7 @@ import type {
   TypeRef,
   VariableDecl,
 } from '../cal-parser/ast';
-import type { ObjectNode, PropertyNode } from '../export-parser/model';
+import type { ObjectNode, ObjectType, PropertyNode } from '../export-parser/model';
 import type { SourceFile } from '../source-model/source-file';
 import type { Range } from '../source-model/line-map';
 import type { CalDiagnostic } from '../analyzers/diagnostics';
@@ -312,6 +312,13 @@ export class Binder {
     this.visit(res.node, this.newScope(ctx), globals);
   }
 
+  /** CAL0102 text: names the conflict when a name matches several objects instead of claiming none exists. */
+  private notFound(type: ObjectType, id: number | undefined, name: string | undefined, context = ''): string {
+    const same = id === undefined && name ? this.index.namesakes(type, name) : [];
+    if (same.length > 1) return `${type} "${name}"${context} is ambiguous: ${same.length} objects have this name (${same.map((o) => o.id).join(', ')}).`;
+    return `${type} ${id ?? `"${name}"`}${context} is not part of the project.`;
+  }
+
   /** SourceTable, DataItemTable, RunObject, CardPageID, ... in object properties and elements (S03). */
   private bindStaticObjectRefs(): void {
     const lists: PropertyNode[][] = [];
@@ -323,7 +330,7 @@ export class Binder {
         if (target) this.addRef(ref.span, { kind: 'object', object: target });
         else {
           this.coverage.unresolvedStaticReferences++;
-          this.report('CAL0102', 'error', 'core', `${ref.type} ${ref.id ?? `"${ref.name}"`} (${ref.property}) is not part of the project.`, ref.span);
+          this.report('CAL0102', 'error', 'core', this.notFound(ref.type, ref.id, ref.name, ` (${ref.property})`), ref.span);
         }
       }
     }
@@ -347,7 +354,7 @@ export class Binder {
       if (target) this.addRef(type.objectRef, { kind: 'object', object: target });
       else {
         this.coverage.unresolvedStaticReferences++;
-        this.report('CAL0102', 'error', 'core', `${objectType} ${id ?? `"${name}"`} is not part of the project.`, type.objectRef);
+        this.report('CAL0102', 'error', 'core', this.notFound(objectType, id, name), type.objectRef);
       }
     }
   }
@@ -736,7 +743,7 @@ export class Binder {
           if (target) this.addRef(e.member, { kind: 'object', object: target });
           else {
             this.coverage.unresolvedStaticReferences++;
-            this.report('CAL0102', 'error', 'core', `${ns} "${e.member.name}" is not part of the project.`, e.member);
+            this.report('CAL0102', 'error', 'core', this.notFound(ns, /^\d+$/.test(e.member.name) ? Number(e.member.name) : undefined, e.member.name), e.member);
           }
           return { type: { kind: 'simple', name: 'INTEGER' } };
         }
@@ -755,10 +762,19 @@ export class Binder {
       case 'unary':
         this.visit(e.operand, scope, globals);
         return { type: UNKNOWN };
-      case 'binary':
-        this.visit(e.left, scope, globals);
-        this.visit(e.right, scope, globals);
+      case 'binary': {
+        // Left-deep operator chains (`a + b + c ...`) are walked iteratively: a generated line with
+        // thousands of operands must not overflow the stack (S10 fuzzing).
+        const rights: Expression[] = [];
+        let left: Expression = e;
+        while (left.kind === 'binary') {
+          rights.push(left.right);
+          left = left.left;
+        }
+        this.visit(left, scope, globals);
+        for (let i = rights.length - 1; i >= 0; i--) this.visit(rights[i], scope, globals);
         return { type: UNKNOWN };
+      }
       case 'paren':
         return this.visit(e.expression, scope, globals);
       case 'set':
@@ -859,7 +875,7 @@ export class Binder {
     this.coverage.boundProperties++;
     if (!table) {
       this.coverage.unresolvedStaticReferences++;
-      this.report('CAL0102', 'error', 'core', `Table "${tableName}" (TableRelation) is not part of the project.`, tableSpan);
+      this.report('CAL0102', 'error', 'core', this.notFound('Table', undefined, tableName, ' (TableRelation)'), tableSpan);
       return;
     }
     this.addRef(tableSpan, { kind: 'object', object: table });
