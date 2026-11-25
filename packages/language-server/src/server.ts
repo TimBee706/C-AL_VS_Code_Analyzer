@@ -23,6 +23,7 @@ import {
   describeTarget,
   FileAnalysis,
   loadConfig,
+  ParseCache,
   pathKey,
   ProjectAnalysis,
   Reference,
@@ -95,6 +96,8 @@ class Project {
   private running?: Promise<void>;
   private rerunRequested = false;
   private abort?: AbortController;
+  /** Unchanged files are not parsed again between runs (PKG-007). */
+  private readonly parseCache = new ParseCache();
 
   constructor(readonly root: string) {}
 
@@ -119,9 +122,10 @@ class Project {
     this.abort = controller;
     const ov = this.overlays();
     const started = Date.now();
+    const hitsBefore = this.parseCache.hits;
     let analysis: ProjectAnalysis;
     try {
-      analysis = await analyzeProject({ root: this.root, loaded: loadConfig(this.root), overlays: ov, signal: controller.signal, uriFor });
+      analysis = await analyzeProject({ root: this.root, loaded: loadConfig(this.root), overlays: ov, signal: controller.signal, uriFor, parseCache: this.parseCache });
     } catch (e) {
       if (controller.signal.aborted) return;
       log(`analysis of ${this.root} failed: ${(e as Error).stack ?? e}`);
@@ -134,7 +138,7 @@ class Project {
     this.filesByKey = new Map(analysis.files.filter((f) => f.file.path).map((f) => [pathKey(f.file.path!), f]));
     this.publish(analysis);
     log(
-      `${this.root}: ${analysis.coverage.filesDiscovered} files, ${analysis.coverage.objectsIndexed} objects in ${Date.now() - started} ms (snapshot ${analysis.snapshotId}, coverage ${analysis.coverage.status})`,
+      `${this.root}: ${analysis.coverage.filesDiscovered} files, ${analysis.coverage.objectsIndexed} objects in ${Date.now() - started} ms, ${this.parseCache.hits - hitsBefore} parses reused (snapshot ${analysis.snapshotId}, coverage ${analysis.coverage.status})`,
     );
   }
 

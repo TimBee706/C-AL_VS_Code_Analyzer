@@ -1,0 +1,69 @@
+OBJECT Page 50001 CW Customer List
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=CW1.00;
+  }
+  PROPERTIES
+  {
+    Editable=No;
+    SourceTable=Table50000;
+    PageType=List;
+    CardPageID=CW Customer Card;
+    ActionList=ACTIONS
+    {
+      { 1900000003;0 ;ActionContainer;
+                      ActionContainerType=RelatedInformation }
+      { 10      ;1   ;Action    ;
+                      Name=CustomerReport;
+                      CaptionML=[DEU=Debitorenliste;
+                                 ENU=Customer List];
+                      RunObject=Report 50000;
+                      Promoted=Yes;
+                      Image=Report }
+      { 11      ;1   ;Action    ;
+                      Name=UpdateSearchNames;
+                      CaptionML=ENU=Update Search Names;
+                      OnAction=BEGIN
+                                 CODEUNIT.RUN(CODEUNIT::"CW Customer Mgt.",Rec);
+                               END;
+                                }
+    }
+  }
+  CONTROLS
+  {
+    { 1   ;0   ;Container ;
+                ContainerType=ContentArea }
+
+    { 2   ;1   ;Group     ;
+                Name=Group;
+                GroupType=Repeater }
+
+    { 3   ;2   ;Field     ;
+                SourceExpr="No." }
+
+    { 4   ;2   ;Field     ;
+                SourceExpr=Name }
+
+    { 5   ;2   ;Field     ;
+                SourceExpr=Blocked }
+
+    { 6   ;0   ;Container ;
+                ContainerType=FactBoxArea }
+
+    { 7   ;1   ;Part      ;
+                SubPageLink=No.=FIELD(No.);
+                PagePartID=Page50000;
+                PartType=Page }
+
+  }
+  CODE
+  {
+
+    BEGIN
+    END.
+  }
+}

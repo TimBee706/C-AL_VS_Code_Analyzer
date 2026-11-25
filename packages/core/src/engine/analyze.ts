@@ -12,6 +12,8 @@ import type { ObjectSymbol } from '../symbols/model';
 import { Binder, BindResult } from '../binder/binder';
 import { TOOL_VERSION } from '../version';
 import { PLATFORM_MODEL_VERSION } from '../platform-model/builtins';
+import { findProfile, TargetProfile } from '../platform-model/profiles';
+import type { ObjectNode } from '../export-parser/model';
 import { discoverSources } from './discover';
 import { CONFIG_FILE, loadConfig, LoadedConfig, locateConfigProblem } from './config';
 
@@ -67,6 +69,43 @@ export interface AnalyzeOptions {
   onProgress?: (p: { phase: 'discover' | 'read' | 'parse' | 'index' | 'bind'; done: number; total: number }) => void;
   /** Map absolute path -> URI (language server passes client URIs). */
   uriFor?: (absolutePath: string) => string;
+  /** Reuse export parses of unchanged content between runs (PKG-007; language server). */
+  parseCache?: ParseCache;
+}
+
+/**
+ * Content-addressed cache of export parse results. Keyed by encoding + content hash, so a changed
+ * byte, a changed encoding setting or an edited overlay always parses again. Entries not used in
+ * the latest run are dropped, so the cache never grows beyond one project snapshot.
+ */
+export class ParseCache {
+  private entries = new Map<string, ExportParseResult>();
+  private used = new Set<string>();
+  hits = 0;
+  misses = 0;
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  parse(key: string, text: string): ExportParseResult {
+    this.used.add(key);
+    const cached = this.entries.get(key);
+    if (cached) {
+      this.hits++;
+      return cached;
+    }
+    this.misses++;
+    const result = parseExport(text);
+    this.entries.set(key, result);
+    return result;
+  }
+
+  /** Called at the end of a completed run. */
+  prune(): void {
+    for (const k of [...this.entries.keys()]) if (!this.used.has(k)) this.entries.delete(k);
+    this.used.clear();
+  }
 }
 
 export class AnalysisCancelledError extends Error {
@@ -158,6 +197,29 @@ const yieldToEventLoop = () => new Promise<void>((r) => setImmediate(r));
  * Full project analysis on a consistent snapshot: discover → decode → parse export → collect
  * declarations → bind → coverage (§8). Pure with respect to the file system: nothing is written.
  */
+const EVENT_ATTRIBUTES = new Set(['EVENTSUBSCRIBER', 'INTEGRATION', 'BUSINESS']);
+
+function profileDiagnostics(file: SourceFile, node: ObjectNode, profile: TargetProfile): CalDiagnostic[] {
+  const out: CalDiagnostic[] = [];
+  const warn = (id: string, message: string, start: number, end: number) =>
+    out.push(fileDiagnostic(file, { id, message, start, end, severity: 'warning', category: 'core' }));
+  if (!profile.objectTypes.includes(node.type)) {
+    warn('CAL0011', `${node.type} objects do not exist in ${profile.displayName}. Check the target profile in calconfig.json.`, node.typeSpan.start, node.typeSpan.end);
+  }
+  if (!profile.events) {
+    for (const section of node.sections) {
+      for (const proc of section.code?.procedures ?? []) {
+        for (const a of proc.attributes) {
+          if (EVENT_ATTRIBUTES.has(a.name.toUpperCase())) {
+            warn('CAL0012', `[${a.name}] requires events (NAV 2016 or later); not available in ${profile.displayName}.`, a.start, a.end);
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
 export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnalysis> {
   const root = path.resolve(opts.root);
   const loaded = opts.loaded ?? loadConfig(root);
@@ -199,7 +261,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
       });
       continue;
     }
-    const parse = parseExport(file.text);
+    const parse = opts.parseCache ? opts.parseCache.parse(`${PLATFORM_MODEL_VERSION}:${overlay ? 'utf16' : config.sources.encoding}:${file.hash}`, file.text) : parseExport(file.text);
     const diagnostics = parse.diagnostics.map((pd) => fileDiagnostic(file, pd));
     diagnostics.push(...encodingDiagnostics(file, rawBytes));
     const structuralErrors = parse.diagnostics.some((pd) => pd.severity === 'error');
@@ -239,6 +301,15 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     }
   }
 
+  // target profile gates (LNG-012, LNG-014): only with a confirmed profile
+  const profile = loaded.profileConfirmed && loaded.config.target.version ? findProfile(loaded.config.target.version) : undefined;
+  if (profile) {
+    for (const fa of files) {
+      if (fa.objects.length !== 1) continue;
+      fa.diagnostics.push(...profileDiagnostics(fa.file, fa.parse!.objects[0], profile));
+    }
+  }
+
   // bind
   let bound = 0;
   for (const fa of files) {
@@ -270,7 +341,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     profileConfirmed: loaded.profileConfirmed,
   };
   for (const fa of files) {
-    if (fa.parse) coverage.unsupportedConstructs += fa.parse.structuralOnlySections + fa.parse.payloadSections;
+    if (fa.parse) coverage.unsupportedConstructs += fa.parse.structuralOnlySections + fa.parse.payloadSections + fa.parse.unanalysedProperties;
     if (!fa.bind) continue;
     coverage.unsupportedConstructs += fa.bind.coverage.unsupportedConstructs;
     coverage.missingExternalMetadata += fa.bind.coverage.missingExternalMetadata;
@@ -300,5 +371,6 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   ).slice(0, 32);
 
   const diagnostics = sortDiagnostics([...configDiagnostics(root, loaded, uriFor), ...files.flatMap((f) => f.diagnostics)]);
+  opts.parseCache?.prune();
   return { root, loaded, files, index, diagnostics, coverage, snapshotId, targetProfile };
 }

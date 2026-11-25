@@ -13,13 +13,15 @@ downgraded by rulesets (ANA-001, ANA-008). Optional cops (`CALCodeCop`, …) are
 | <a id="cal0006"></a>CAL0006 | warning | Open editor text contains characters that CP850 cannot store; saving would lose them (WS-010). At most 20 per file. |
 | <a id="cal0007"></a>CAL0007 | error (configuration) | `calconfig.json` is invalid. Reported on the config file, never as a source error; CLI exits with 2 (CLI-005). |
 | <a id="cal0008"></a>CAL0008 | warning (heuristic) | File bytes look like UTF-8 (e.g. `Ã¤` sequences); the export was probably re-saved in the wrong encoding. |
+| <a id="cal0011"></a>CAL0011 | warning | Object type does not exist in the confirmed target profile (Form/Dataport from NAV 2013 on, Query before NAV 2013). Not reported in exploration mode. |
+| <a id="cal0012"></a>CAL0012 | warning | Event attribute (`EventSubscriber`, `Integration`, `Business`) in a profile without events (before NAV 2016). |
 | <a id="cal0010"></a>CAL0010 | error | C/AL syntax error inside code (triggers, procedures). Parsing recovers locally. |
 | <a id="cal0101"></a>CAL0101 | error | Member is not a field, procedure or built-in method of the referenced table; also field-name arguments of `SETRANGE`, `TESTFIELD`, `CALCFIELDS`, … |
-| <a id="cal0102"></a>CAL0102 | error | A statically referenced object (`Record 18`, `Codeunit 80`) is not part of the project. Member checks on it are skipped (no cascade). |
+| <a id="cal0102"></a>CAL0102 | error | A statically referenced object (`Record 18`, `Codeunit 80`, `SourceTable=Table18`, `RunObject=Page 21`, `DataItemTable`, `CardPageID`, …) is not part of the project. Member checks on it are skipped (no cascade). |
 | <a id="cal0103"></a>CAL0103 | error | Not a procedure of the referenced codeunit. |
 | <a id="cal0104"></a>CAL0104 | error | Procedure is `LOCAL` to another object. |
 | <a id="cal9001"></a>CAL9001 | info (coverage) | Simple name not resolved by the current platform model. Reported as an analysis boundary, not an error, until the built-in model is `tested`. |
-| <a id="cal9002"></a>CAL9002 | info (coverage) | Object type or section preserved structurally but not analysed semantically yet. |
+| <a id="cal9002"></a>CAL9002 | info (coverage) | Code of Page/Report/XMLport/Query/Form/Dataport objects is not bound yet, or a section is preserved structurally only. |
 | <a id="cal9003"></a>CAL9003 | info (coverage) | Reserved: external/dynamic types (DotNet, Automation, Variant, RecordRef) — members not checked. Currently counted in `coverage.missingExternalMetadata` only. |
 
 Coverage counters in the build result are computed independently of visible diagnostics (§7.3).

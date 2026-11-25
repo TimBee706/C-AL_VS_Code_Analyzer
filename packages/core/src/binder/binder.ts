@@ -12,6 +12,7 @@ import type { ObjectNode, PropertyNode } from '../export-parser/model';
 import type { SourceFile } from '../source-model/source-file';
 import type { Range } from '../source-model/line-map';
 import type { CalDiagnostic } from '../analyzers/diagnostics';
+import { objectRefsOf } from '../symbols/object-refs';
 import { helpUriFor } from '../analyzers/diagnostics';
 import {
   CODEUNIT_METHODS,
@@ -136,13 +137,25 @@ export class Binder {
   // ---- entry ----------------------------------------------------------------------------
 
   bind(): BindResult {
+    this.bindStaticObjectRefs();
     if (this.node.type !== 'Table' && this.node.type !== 'Codeunit') {
+      // Declarations and object references are checked; trigger/procedure bodies are not bound yet (S04).
+      for (const section of this.node.sections) {
+        if (section.kind !== 'code' || !section.code) continue;
+        for (const v of section.code.variables) this.checkDeclaredType(v.type);
+        for (const p of section.code.procedures) {
+          for (const param of p.parameters) this.checkDeclaredType(param.type);
+          if (p.returnType) this.checkDeclaredType(p.returnType);
+          for (const v of p.variables) this.checkDeclaredType(v.type);
+        }
+      }
+      if (!this.hasCode()) return this.result();
       this.coverage.unsupportedConstructs++;
       this.report(
         'CAL9002',
         'info',
         'coverage',
-        `${this.node.type} objects are indexed by identity only in this release; their code is not bound or type-checked.`,
+        `${this.node.type} code (triggers and procedures) is not bound or type-checked in this release; declarations and object references are.`,
         this.node.nameSpan,
       );
       return this.result();
@@ -173,6 +186,34 @@ export class Binder {
       }
     }
     return this.result();
+  }
+
+  /** Whether the object has trigger or procedure code (the documentation trigger does not count). */
+  private hasCode(): boolean {
+    const props = (list: PropertyNode[] | undefined): boolean => (list ?? []).some((p) => !!p.trigger);
+    for (const section of this.node.sections) {
+      if (section.code && section.code.procedures.length > 0) return true;
+      if (props(section.properties)) return true;
+      for (const f of section.fields ?? []) if (props(f.properties)) return true;
+    }
+    return this.node.elements.some((el) => props(el.properties));
+  }
+
+  /** SourceTable, DataItemTable, RunObject, CardPageID, ... in object properties and elements (S03). */
+  private bindStaticObjectRefs(): void {
+    const lists: PropertyNode[][] = [];
+    for (const section of this.node.sections) if (section.kind === 'properties' && section.name === 'PROPERTIES') lists.push(section.properties ?? []);
+    for (const el of this.node.elements) lists.push(el.properties);
+    for (const props of lists) {
+      for (const ref of objectRefsOf(props, this.node.type)) {
+        const target = ref.id !== undefined ? this.index.get(ref.type, ref.id) : ref.name ? this.index.getByName(ref.type, ref.name) : undefined;
+        if (target) this.addRef(ref.span, { kind: 'object', object: target });
+        else {
+          this.coverage.unresolvedStaticReferences++;
+          this.report('CAL0102', 'error', 'core', `${ref.type} ${ref.id ?? `"${ref.name}"`} (${ref.property}) is not part of the project.`, ref.span);
+        }
+      }
+    }
   }
 
   private result(): BindResult {

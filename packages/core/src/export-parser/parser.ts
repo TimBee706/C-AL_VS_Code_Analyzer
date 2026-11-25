@@ -1,5 +1,6 @@
 import { parseCodeSection, parseTrigger } from '../cal-parser/parser';
 import type { Span } from '../cal-parser/ast';
+import { interpretObject } from './elements';
 import {
   ExportParseResult,
   FieldNode,
@@ -29,6 +30,8 @@ class ExportScanner {
   readonly diagnostics: ParseDiagnostic[] = [];
   structuralOnly = 0;
   payload = 0;
+  /** Row nesting depth: FIELDS/KEYS are table definitions only at object level (depth 0). */
+  private rowDepth = 0;
 
   constructor(readonly text: string) {}
 
@@ -109,7 +112,14 @@ class ExportScanner {
         );
       }
     }
-    return { objects, diagnostics: this.diagnostics, structuralOnlySections: this.structuralOnly, payloadSections: this.payload };
+    let structuralOnly = 0;
+    let unanalysed = 0;
+    for (const obj of objects) {
+      const r = interpretObject(obj);
+      structuralOnly += r.structuralOnlySections;
+      unanalysed += r.unanalysedProperties;
+    }
+    return { objects, diagnostics: this.diagnostics, structuralOnlySections: structuralOnly, payloadSections: this.payload, unanalysedProperties: unanalysed };
   }
 
   private parseObject(): ObjectNode | undefined {
@@ -139,6 +149,7 @@ class ExportScanner {
       name: m[3],
       nameSpan: { start: nameStart, end: nameStart + m[3].length },
       sections: [],
+      elements: [],
       start,
       end: lineEnd,
     };
@@ -215,7 +226,8 @@ class ExportScanner {
     this.skipWs();
     if (this.text[this.i] === '}') {
       this.i++;
-      const kind = name === 'FIELDS' ? 'fields' : name === 'KEYS' ? 'keys' : 'rows';
+      const top = this.rowDepth === 0;
+      const kind = top && name === 'FIELDS' ? 'fields' : top && name === 'KEYS' ? 'keys' : 'rows';
       return { ...base, kind, rows: [], fields: kind === 'fields' ? [] : undefined, keys: kind === 'keys' ? [] : undefined, end: this.i, semanticSupport: kind === 'rows' && name !== 'FIELDGROUPS' ? 'structural-only' : 'supported' };
     }
     if (this.text[this.i] !== '{' && this.looksLikeNestedSection()) {
@@ -231,11 +243,11 @@ class ExportScanner {
     }
     const rows = this.parseRows();
     if (rows === undefined) return undefined;
-    if (name === 'FIELDS') {
+    if (name === 'FIELDS' && this.rowDepth === 0) {
       const fields = rows.map((r) => this.toField(r)).filter((f): f is FieldNode => !!f);
       return { ...base, kind: 'fields', fields, rows, end: this.i, semanticSupport: 'supported' };
     }
-    if (name === 'KEYS') {
+    if (name === 'KEYS' && this.rowDepth === 0) {
       const keys = rows.map((r) => this.toKey(r)).filter((k): k is KeyNode => !!k);
       return { ...base, kind: 'keys', keys, rows, end: this.i, semanticSupport: 'supported' };
     }
@@ -292,6 +304,15 @@ class ExportScanner {
   }
 
   private parseRow(): RowNode | undefined {
+    this.rowDepth++;
+    try {
+      return this.parseRowInner();
+    } finally {
+      this.rowDepth--;
+    }
+  }
+
+  private parseRowInner(): RowNode | undefined {
     const start = this.i;
     this.i++; // '{'
     const row: RowNode = { columns: [], properties: [], nested: [], start, end: start };
@@ -332,9 +353,19 @@ class ExportScanner {
         if (this.text[this.i] === ';') this.i++;
         continue;
       }
-      // positional column up to ';' or '}'
+      // positional column up to ';' or '}' (brackets protect GUIDs such as [{8E...}])
       const s = this.i;
-      while (!this.eof && this.text[this.i] !== ';' && this.text[this.i] !== '}') this.i++;
+      let bracket = 0;
+      while (!this.eof) {
+        const ch = this.text[this.i];
+        if (ch === '[') bracket++;
+        else if (ch === ']') bracket = Math.max(0, bracket - 1);
+        else if (bracket === 0 && (ch === ';' || ch === '}')) break;
+        else if (ch === '\r' || ch === '\n') {
+          if (bracket > 0) break; // never let a stray bracket swallow lines
+        }
+        this.i++;
+      }
       const span = this.trimmedSpan(s, this.i);
       row.columns.push(this.text.slice(span.start, span.end));
       columnSpans.push(span);
@@ -358,6 +389,15 @@ class ExportScanner {
     this.i = eq + 1;
     this.skipInlineWs();
     const valueStart = this.i;
+    // embedded row block: ActionList=ACTIONS { ... }, MenuItems=MENUITEMS { ... }
+    const block = /^(ACTIONS|MENUITEMS)\s*\{/.exec(this.text.slice(this.i, this.i + 32));
+    if (block) {
+      const kwSpan = { start: this.i, end: this.i + block[1].length };
+      this.i = kwSpan.end;
+      const section = this.parseSection(block[1], kwSpan);
+      if (!section) return undefined;
+      return { name, nameSpan, value: block[1], valueSpan: kwSpan, section, start: nameStart, end: this.i };
+    }
     // trigger code
     if (/^(BEGIN|VAR)\b/.test(this.text.slice(this.i, this.i + 6))) {
       const res = parseTrigger(this.text, this.i, this.text.length);

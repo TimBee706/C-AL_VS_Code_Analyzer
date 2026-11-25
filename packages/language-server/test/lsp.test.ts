@@ -65,7 +65,7 @@ describe('language server (S01: Problems, definition, hover; J2 overlays)', () =
   it('publishes diagnostics for the whole project on startup (no errors in the clean fixture)', async () => {
     await waitFor(() => latest.has(cuPath()) && latest.has(pagePath()));
     expect(latest.get(cuPath())!.diagnostics).toEqual([]);
-    expect(latest.get(pagePath())!.diagnostics[0].code).toBe('CAL9002');
+    expect(latest.get(pagePath())!.diagnostics).toEqual([]); // S03: page declarations are extracted; no code to report
   });
 
   it('go to definition on Customer.Name navigates to the field in the table', async () => {

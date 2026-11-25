@@ -30,8 +30,14 @@ describe('S02 discovery and identity (WS-001..WS-005)', () => {
     const a = await analyzeProject({ root });
     expect(a.index.get('Table', 50001)).toBeDefined();
     expect(a.index.get('Table', 50000)).toBeUndefined();
-    // codeunit still points to 50000: one error per declaration, no member cascade
-    expect(errorsOf(a)).toEqual(['Codeunits/COD50000.TXT:CAL0102', 'Codeunits/COD50000.TXT:CAL0102', 'Codeunits/COD50000.TXT:CAL0102']);
+    // codeunit and page still point to 50000: one error per declaration/property, no member cascade
+    expect(errorsOf(a)).toEqual([
+      'Codeunits/COD50000.TXT:CAL0102', // TableNo=50000
+      'Codeunits/COD50000.TXT:CAL0102',
+      'Codeunits/COD50000.TXT:CAL0102',
+      'Codeunits/COD50000.TXT:CAL0102',
+      'Pages/PAG50000.TXT:CAL0102', // SourceTable=Table50000
+    ]);
   });
 
   it('duplicate identities with different file names and object names are blocked (WS-004)', async () => {
@@ -47,7 +53,7 @@ describe('S02 discovery and identity (WS-001..WS-005)', () => {
     rmSync(path.join(root, 'Tables/TAB50000.TXT'));
     const a = await analyzeProject({ root });
     expect(a.coverage.filesDiscovered).toBe(2);
-    expect(errorsOf(a).every((e) => e === 'Codeunits/COD50000.TXT:CAL0102')).toBe(true);
+    expect(errorsOf(a).every((e) => e === 'Codeunits/COD50000.TXT:CAL0102' || e === 'Pages/PAG50000.TXT:CAL0102')).toBe(true);
     expect(errorsOf(a).length).toBeGreaterThan(0);
   });
 

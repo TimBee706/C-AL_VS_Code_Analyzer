@@ -28,6 +28,8 @@ export interface PropertyNode extends Span {
   valueSpan: Span;
   /** Present when the value is C/AL code (trigger). */
   trigger?: TriggerBody;
+  /** Present when the value is an embedded row block, e.g. `ActionList=ACTIONS { ... }`. */
+  section?: SectionNode;
 }
 
 export interface FieldNode extends Span {
@@ -74,8 +76,33 @@ export interface SectionNode extends Span {
   rows?: RowNode[];
   code?: CodeSection;
   sections?: SectionNode[];
-  /** Whether the content is semantically analysed in this release (LNG-011 coverage). */
-  semanticSupport: 'supported' | 'structural-only' | 'payload';
+  /**
+   * Processing depth of the section (LNG-011 coverage):
+   * - `supported`: declarations and code are analysed.
+   * - `declarations`: rows were interpreted as typed elements (controls, data items, ...) and their
+   *   object references are checked; expression properties inside them are not bound yet.
+   * - `structural-only`: preserved as rows/properties without interpretation.
+   * - `payload`: embedded non-C/AL region (layouts).
+   */
+  semanticSupport: 'supported' | 'declarations' | 'structural-only' | 'payload';
+}
+
+/** What an interpreted row represents (S03, LNG-012). */
+export type ElementKind = 'control' | 'action' | 'dataItem' | 'column' | 'xmlNode' | 'queryElement' | 'menuNode' | 'label' | 'reportSection' | 'requestControl';
+
+/** A row of CONTROLS, DATASET, DATAITEMS, ELEMENTS, MENUNODES, ... interpreted by object type. */
+export interface ElementNode extends Span {
+  kind: ElementKind;
+  /** Section path the element was declared in, e.g. `CONTROLS`, `REQUESTPAGE/CONTROLS`, `ACTIONS`. */
+  section: string;
+  /** Type column as written, e.g. Field, Group, DataItem, Column, Element, MenuItem, TextBox. */
+  elementType: string;
+  /** Control/element id as written (number or GUID); absent for classic data items. */
+  id?: string;
+  indent?: number;
+  name?: string;
+  nameSpan?: Span;
+  properties: PropertyNode[];
 }
 
 export interface ObjectNode extends Span {
@@ -87,6 +114,8 @@ export interface ObjectNode extends Span {
   name: string;
   nameSpan: Span;
   sections: SectionNode[];
+  /** Interpreted rows of all `declarations` sections, in source order. */
+  elements: ElementNode[];
 }
 
 export interface ParseDiagnostic extends Span {
@@ -102,4 +131,9 @@ export interface ExportParseResult {
   /** Number of regions preserved without semantic analysis. */
   structuralOnlySections: number;
   payloadSections: number;
+  /**
+   * Expression-valued properties (SourceExpr, CalcFormula, TableRelation, ...) that are preserved
+   * but not bound in this release. Each one is counted separately (LNG-011).
+   */
+  unanalysedProperties: number;
 }

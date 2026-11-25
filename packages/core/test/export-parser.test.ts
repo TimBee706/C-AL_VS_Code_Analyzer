@@ -59,14 +59,21 @@ describe('export parser on the synthetic S01 table (LNG-001, LNG-002)', () => {
     expect(props[1].trigger).toBeDefined();
   });
 
-  it('keeps unmodelled sections structurally and counts them (LNG-011)', () => {
+  it('interprets page controls as declarations and counts unbound expressions (S03, LNG-011)', () => {
     const p = parseExport(page);
     expect(p.diagnostics).toEqual([]);
     const controls = p.objects[0].sections.find((s) => s.name === 'CONTROLS')!;
-    expect(controls.semanticSupport).toBe('structural-only');
+    expect(controls.semanticSupport).toBe('declarations');
     expect(controls.rows).toHaveLength(4);
     expect(controls.rows![2].properties[0]).toMatchObject({ name: 'SourceExpr', value: '"No."' });
-    expect(p.structuralOnlySections).toBe(1);
+    expect(p.objects[0].elements.map((e) => [e.id, e.indent, e.elementType])).toEqual([
+      ['1', 0, 'Container'],
+      ['2', 1, 'Group'],
+      ['3', 2, 'Field'],
+      ['4', 2, 'Field'],
+    ]);
+    expect(p.structuralOnlySections).toBe(0);
+    expect(p.unanalysedProperties).toBe(2); // two SourceExpr
   });
 });
 

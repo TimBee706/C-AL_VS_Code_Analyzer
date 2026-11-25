@@ -1,0 +1,32 @@
+OBJECT Codeunit 50001 CW Customer Events
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=CW1.00;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+
+    [EventSubscriber(Table,50000,OnAfterInsertEvent)]
+    LOCAL PROCEDURE OnAfterInsertCustomer@1(VAR Rec@1000 : Record 50000;RunTrigger@1001 : Boolean);
+    BEGIN
+      IF NOT RunTrigger THEN
+        EXIT;
+      Rec.TESTFIELD(Name);
+    END;
+
+    [Integration]
+    PROCEDURE OnBeforeUpdateSearchName@2(VAR Customer@1000 : Record 50000);
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "target": {
+    "version": "NAV2009R2",
+    "build": null
+  },
+  "sources": {
+    "include": [
+      "Objects/**/*.txt"
+    ],
+    "exclude": [
+      ".calpackages/**",
+      ".calbuild/**"
+    ],
+    "encoding": "cp850"
+  },
+  "packages": {
+    "directory": ".calpackages"
+  },
+  "build": {
+    "directory": ".calbuild",
+    "warningsAsErrors": false,
+    "strictCoverage": false
+  },
+  "analysis": {
+    "preset": "legacy-safe",
+    "enabled": true,
+    "analyzers": [
+      "CALCodeCop",
+      "CALQualityCop",
+      "CALCompatibilityCop",
+      "CALUICop"
+    ],
+    "ruleset": null
+  }
+}

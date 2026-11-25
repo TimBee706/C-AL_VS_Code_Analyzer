@@ -1,0 +1,30 @@
+OBJECT MenuSuite 1090 Dept - CW
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=CW1.00;
+  }
+  PROPERTIES
+  {
+  }
+  MENUNODES
+  {
+    {                ;[{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000100}] ;NextNodeID=[{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000101}] }
+    { MenuGroup      ;[{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000101}] ;Name=CW;
+                                                                 CaptionML=ENU=CW;
+                                                                 MemberOfMenu=[{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000100}];
+                                                                 NextNodeID=[{00000000-0000-0000-0000-000000000000}];
+                                                                 FirstChild=[{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000102}] }
+    { MenuItem       ;[{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000102}] ;Name=Customers;
+                                                                 CaptionML=ENU=Customers;
+                                                                 MemberOfMenu=[{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000100}];
+                                                                 RunObjectType=Page;
+                                                                 RunObjectID=50001;
+                                                                 ParentNodeID=[{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000101}];
+                                                                 Visible=Yes;
+                                                                 NextNodeID=[{00000000-0000-0000-0000-000000000000}] }
+  }
+}

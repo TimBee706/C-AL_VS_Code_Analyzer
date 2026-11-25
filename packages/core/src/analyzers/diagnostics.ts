@@ -35,6 +35,8 @@ export const CORE_RULES: readonly CoreRule[] = [
   { id: 'CAL0006', title: 'Character cannot be saved as CP850', category: 'core', defaultSeverity: 'warning' },
   { id: 'CAL0007', title: 'Invalid project configuration', category: 'core', defaultSeverity: 'error' },
   { id: 'CAL0008', title: 'File does not look like CP850 (possible UTF-8)', category: 'core', defaultSeverity: 'warning' },
+  { id: 'CAL0011', title: 'Object type not available in the target profile', category: 'core', defaultSeverity: 'warning' },
+  { id: 'CAL0012', title: 'Event attribute not available in the target profile', category: 'core', defaultSeverity: 'warning' },
   { id: 'CAL0010', title: 'C/AL syntax error', category: 'core', defaultSeverity: 'error' },
   { id: 'CAL0101', title: 'Unknown field or method on record', category: 'core', defaultSeverity: 'error' },
   { id: 'CAL0102', title: 'Referenced object not found in project', category: 'core', defaultSeverity: 'error' },

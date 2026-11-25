@@ -1,0 +1,84 @@
+OBJECT Report 50000 CW Customer List
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=CW1.00;
+  }
+  PROPERTIES
+  {
+  }
+  DATAITEMS
+  {
+    { PROPERTIES
+      {
+        DataItemTable=Table50000;
+        DataItemTableView=SORTING(No.);
+        OnAfterGetRecord=BEGIN
+                           IF Blocked <> Blocked::" " THEN
+                             CurrReport.SKIP;
+                         END;
+
+      }
+      SECTIONS
+      {
+        { PROPERTIES
+          {
+            SectionType=Header;
+            SectionWidth=12150;
+            SectionHeight=846;
+          }
+          CONTROLS
+          {
+            { 1   ;Label        ;0    ;0    ;1500 ;423  ;CaptionML=ENU=No. }
+            { 2   ;Label        ;1650 ;0    ;4500 ;423  ;CaptionML=ENU=Name }
+          }
+           }
+        { PROPERTIES
+          {
+            SectionType=Body;
+            SectionWidth=12150;
+            SectionHeight=423;
+          }
+          CONTROLS
+          {
+            { 3   ;TextBox      ;0    ;0    ;1500 ;423  ;SourceExpr="No." }
+            { 4   ;TextBox      ;1650 ;0    ;4500 ;423  ;SourceExpr=Name }
+          }
+           }
+      }
+       }
+  }
+  REQUESTFORM
+  {
+    PROPERTIES
+    {
+      Width=9020;
+      Height=3410;
+    }
+    CONTROLS
+    {
+      { 1   ;CheckBox     ;2200 ;220  ;440  ;440  ;ShowCaption=No;
+                                                   SourceExpr=ShowBlocked }
+    }
+  }
+  REQUESTPAGE
+  {
+    PROPERTIES
+    {
+    }
+    CONTROLS
+    {
+    }
+  }
+  CODE
+  {
+    VAR
+      ShowBlocked@1000 : Boolean;
+
+    BEGIN
+    END.
+  }
+}

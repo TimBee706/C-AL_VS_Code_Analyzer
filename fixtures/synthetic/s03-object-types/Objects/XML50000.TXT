@@ -1,0 +1,49 @@
+OBJECT XMLport 50000 CW Customer Export
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=CW1.00;
+  }
+  PROPERTIES
+  {
+    Direction=Export;
+    Format=Xml;
+  }
+  ELEMENTS
+  {
+    { [{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000001}];  ;Customers           ;Element ;Text     }
+
+    { [{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000002}];1 ;Customer            ;Element ;Table   ;
+                                                  SourceTable=Table50000 }
+
+    { [{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000003}];2 ;No                  ;Element ;Field   ;
+                                                  DataType=Code;
+                                                  SourceField=Customer::No. }
+
+    { [{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000004}];2 ;Name                ;Attribute;Field  ;
+                                                  DataType=Text;
+                                                  SourceField=Customer::Name }
+
+  }
+  EVENTS
+  {
+  }
+  REQUESTPAGE
+  {
+    PROPERTIES
+    {
+    }
+    CONTROLS
+    {
+    }
+  }
+  CODE
+  {
+
+    BEGIN
+    END.
+  }
+}

@@ -2,6 +2,7 @@ import type { TypeRef, VariableDecl, ProcedureDecl } from '../cal-parser/ast';
 import { normalizeObjectType, ObjectNode } from '../export-parser/model';
 import type { SourceFile } from '../source-model/source-file';
 import { FieldSymbol, objectKey, ObjectSymbol, ProcedureSymbol, TypeInfo, VariableSymbol } from './model';
+import { objectRefsOf } from './object-refs';
 
 export function typeInfoFromRef(ref: TypeRef): TypeInfo {
   switch (ref.name) {
@@ -112,6 +113,7 @@ export function extractObjectSymbol(file: SourceFile, node: ObjectNode, hadSynta
     fields: [],
     procedures: [],
     globals: [],
+    elements: [],
     extraction: 'complete',
     extractionNotes: [],
   };
@@ -140,17 +142,32 @@ export function extractObjectSymbol(file: SourceFile, node: ObjectNode, hadSynta
       for (const p of section.code.procedures) sym.procedures.push(procedureSymbol(file, symbolId, p));
     }
     if (section.semanticSupport === 'structural-only') {
-      sym.extractionNotes.push(`Section ${section.name} is preserved structurally but not analysed semantically.`);
+      sym.extraction = 'partial';
+      sym.extractionNotes.push(`Section ${section.name} is preserved structurally; its declarations are not extracted.`);
     }
   }
+  node.elements.forEach((el, i) => {
+    const ref = objectRefsOf(el.properties, node.type)[0];
+    const span = el.nameSpan ?? { start: el.start, end: el.start + 1 };
+    sym.elements.push({
+      symbolId: `${symbolId}/${el.kind}:${el.id ?? i}`,
+      kind: el.kind,
+      elementType: el.elementType,
+      id: el.id,
+      indent: el.indent,
+      name: el.name,
+      section: el.section,
+      objectRef: ref ? { type: ref.type, id: ref.id, name: ref.name } : undefined,
+      location: { uri: file.uri, range: file.lineMap.rangeOf(span.start, span.end) },
+    });
+  });
   if (hadSyntaxErrors) {
     sym.extraction = 'partial';
     sym.extractionNotes.push('Syntax errors in this file; declarations may be incomplete.');
   }
-  // Only table/codeunit are modelled in S01; other object types expose identity only.
-  if (node.type !== 'Table' && node.type !== 'Codeunit') {
-    sym.extraction = 'partial';
-    sym.extractionNotes.push(`Object type ${node.type} is indexed by identity only in this release.`);
+  // Classic client objects: structure is extracted, client-dependent semantics are not (§3.1).
+  if (node.type === 'Form' || node.type === 'Dataport') {
+    sym.extractionNotes.push(`${node.type} objects: classic-client semantics are not modelled.`);
   }
   return sym;
 }
