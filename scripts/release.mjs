@@ -148,7 +148,7 @@ writeFileSync(path.join(out, NOTICES), n.text);
 const license = existsSync(path.join(REPO, 'LICENSE'));
 if (license && (!existsSync(path.join(VSCODE, 'LICENSE')) || readFileSync(path.join(VSCODE, 'LICENSE'), 'utf8') !== readFileSync(path.join(REPO, 'LICENSE'), 'utf8'))) fail(['packages/vscode/LICENSE must be a copy of LICENSE']);
 const vsixFile = path.join(out, `cal-workbench-${version}.vsix`);
-const vsce = spawnSync(process.execPath, [path.join(path.dirname(createRequire(path.join(VSCODE, 'package.json')).resolve('@vscode/vsce/package.json')), 'vsce'), 'package', '--no-dependencies', '--allow-missing-repository', ...(license ? [] : ['--skip-license']), '--out', vsixFile], { cwd: VSCODE, encoding: 'utf8' });
+const vsce = spawnSync(process.execPath, [path.join(path.dirname(createRequire(path.join(VSCODE, 'package.json')).resolve('@vscode/vsce/package.json')), 'vsce'), 'package', '--no-dependencies', ...(license ? [] : ['--skip-license']), '--out', vsixFile], { cwd: VSCODE, encoding: 'utf8' });
 if (vsce.status !== 0) fail([`vsce failed: ${vsce.stderr || vsce.stdout}`]);
 rmSync(tmp, { recursive: true, force: true });
 

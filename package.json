@@ -4,6 +4,14 @@
   "version": "0.1.0",
   "description": "C/AL Workbench: database-free static analysis and language services for C/AL text exports (Dynamics NAV RTC generation).",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TimBee706/C-AL_VS_Code_Analyzer"
+  },
+  "homepage": "https://github.com/TimBee706/C-AL_VS_Code_Analyzer#readme",
+  "bugs": {
+    "url": "https://github.com/TimBee706/C-AL_VS_Code_Analyzer/issues"
+  },
   "workspaces": [
     "packages/core",
     "packages/cli",

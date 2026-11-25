@@ -5,3 +5,4 @@ esbuild.mjs
 **/*.map
 test-e2e/**
 test/**
+media/icon.svg

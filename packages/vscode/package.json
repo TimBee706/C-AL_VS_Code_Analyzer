@@ -4,8 +4,33 @@
   "description": "Database-free C/AL development for Dynamics NAV text exports: symbol packages, live diagnostics, go to definition.",
   "version": "0.1.0",
   "private": true,
-  "publisher": "cal-workbench-preview",
+  "publisher": "TimoBeermann",
   "license": "MIT",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0f1c2e",
+    "theme": "dark"
+  },
+  "preview": true,
+  "pricing": "Free",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TimBee706/C-AL_VS_Code_Analyzer",
+    "directory": "packages/vscode"
+  },
+  "homepage": "https://github.com/TimBee706/C-AL_VS_Code_Analyzer#readme",
+  "bugs": {
+    "url": "https://github.com/TimBee706/C-AL_VS_Code_Analyzer/issues"
+  },
+  "keywords": [
+    "c/al",
+    "cal",
+    "dynamics nav",
+    "navision",
+    "static analysis",
+    "linter",
+    "language server"
+  ],
   "engines": {
     "vscode": "^1.95.0"
   },
