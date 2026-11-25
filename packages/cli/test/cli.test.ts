@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { copyFixture, editCp850, REPO, S01 } from '../../../test-support/fixtures';
+import { copyFixture, editCp850, REPO, S01, S03 } from '../../../test-support/fixtures';
 
 const CLI = path.join(REPO, 'packages/cli/dist/main.js');
 
@@ -39,7 +39,9 @@ describe('calcheck CLI (CLI-001..CLI-011)', () => {
   });
 
   it('--strict-coverage turns partial coverage into a failed gate (CLI-006)', () => {
-    const r = calcheck(['check', '--project', S01, '--format', 'json', '--strict-coverage']);
+    // S05 binds everything in the small S01 slice; the object-type fixture still has analysis boundaries
+    expect(calcheck(['check', '--project', S01, '--format', 'json', '--strict-coverage']).code).toBe(0);
+    const r = calcheck(['check', '--project', S03, '--format', 'json', '--strict-coverage']);
     expect(r.code).toBe(1);
     expect(JSON.parse(r.stdout).coverage.status).toBe('partial');
   });
