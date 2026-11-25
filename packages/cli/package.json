@@ -1,0 +1,13 @@
+{
+  "name": "@cal-workbench/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "calcheck — headless C/AL Workbench CLI (no VS Code, no NAV database required).",
+  "license": "UNLICENSED",
+  "bin": { "calcheck": "dist/main.js" },
+  "main": "dist/main.js",
+  "files": ["dist"],
+  "dependencies": {
+    "@cal-workbench/core": "0.1.0"
+  }
+}

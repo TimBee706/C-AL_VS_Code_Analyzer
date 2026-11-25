@@ -1,1 +1,57 @@
-# C-AL_VS_Code_Analyzer
+# C/AL Workbench (Preview)
+
+Datenbanklose Entwicklungsumgebung für C/AL-Textexporte (Dynamics NAV, RTC-Generation) in VS Code,
+mit eigenständigem CLI `calcheck` für Terminal, CI und KI-Agenten.
+
+> **Produktgrenze:** C/AL Workbench analysiert Textexporte statisch. Es erzeugt keine ausführbaren
+> NAV-Objekte, benötigt keine NAV-Datenbank und ersetzt nicht die abschließende Prüfung durch den
+> Microsoft-Compiler. Status: **Preview** – siehe [Kompatibilitätsmatrix](docs/compatibility/matrix.md).
+
+## Schnellstart (Deutsch)
+
+Voraussetzung: Node.js 22 LTS oder neuer.
+
+```bash
+npm ci
+npm run build
+npm test
+```
+
+### CLI
+
+```bash
+node packages/cli/dist/main.js check   --project <Exportordner>              # prüfen, schreibt nichts
+node packages/cli/dist/main.js symbols --project <Exportordner>              # Symbolpakete nach .calpackages/
+node packages/cli/dist/main.js build   --project <Exportordner> --format json # Pakete + .calbuild/report.json
+node packages/cli/dist/main.js symbols --status --project <Exportordner>
+```
+
+Exitcodes: `0` ok · `1` Quelltext-/Analysegate verletzt · `2` Konfiguration/I/O/Tool · `3` blockierte
+Policyaktion · `4` Abbruch. JSON erscheint ausschließlich auf stdout.
+
+### VS Code
+
+1. Extension aus `packages/vscode` starten (F5 im Extension-Development-Host oder `npm run package -w cal-workbench-vscode`).
+2. Exportordner öffnen, **F1 → C/AL: Projekt einrichten** (NAV-Version wählen, Vorschau bestätigen).
+3. **F1 → C/AL: Symbolpakete erstellen** – Fortschritt, Abbruch und Abschlussmeldung mit echten Zählwerten.
+4. Exportdateien zeigen Hervorhebung, Live-Diagnosen in *Probleme*, Hover und *Gehe zu Definition*.
+
+Konfiguration: `calconfig.json` im Projektstamm ([Schema](packages/vscode/schemas/calconfig.schema.json)).
+Generierte Ordner `.calpackages/` und `.calbuild/` enthalten Quellnamen und Signaturen: als vertrauliche
+Projektartefakte behandeln und nicht versionieren.
+
+## Technical reference (English)
+
+| Package | Purpose |
+|---|---|
+| `packages/core` | Source model (CP850, positions), export parser, C/AL parser, platform model, symbols, binder, packages, engine |
+| `packages/cli` | `calcheck` headless entry point |
+| `packages/language-server` | LSP server: overlays, diagnostics, definition, hover |
+| `packages/vscode` | VS Code client: commands, TextMate grammar, setup, language client |
+
+- Specs per step: [`docs/specs/`](docs/specs) · ADRs: [`docs/adr/`](docs/adr) · Core rules: [`docs/rules/core.md`](docs/rules/core.md)
+- Diagnostic and build JSON contracts: [`docs/specs/S01-vertical-slice/design.md`](docs/specs/S01-vertical-slice/design.md)
+- Agent usage (Copilot CLI, Claude Code): [`docs/agents.md`](docs/agents.md)
+- Fixtures are synthetic; provenance: [`fixtures/synthetic/PROVENANCE.md`](fixtures/synthetic/PROVENANCE.md)
+
+License: not yet decided (release gate, see plan §2.2). Until then all rights reserved.

@@ -1,0 +1,57 @@
+import type { Range } from '../source-model/line-map';
+import type { Location } from '../symbols/model';
+
+/** Diagnostic contract (§7.3). Positions are zero-based UTF-16, end exclusive (CLI-008). */
+export interface CalDiagnostic {
+  id: string;
+  category: 'core' | 'style' | 'quality' | 'compatibility' | 'ui' | 'coverage';
+  severity: 'error' | 'warning' | 'info' | 'hidden';
+  message: string;
+  uri: string;
+  /** Path relative to the project root (forward slashes); convenience for CLI/agents. */
+  file: string;
+  range: Range;
+  confidence: 'certain' | 'heuristic';
+  relatedInformation?: { location: Location; message: string }[];
+  helpUri?: string;
+}
+
+export interface CoreRule {
+  id: string;
+  title: string;
+  category: CalDiagnostic['category'];
+  defaultSeverity: CalDiagnostic['severity'];
+}
+
+const HELP_BASE = 'https://github.com/TimBee706/C-AL_VS_Code_Analyzer/blob/main/docs/rules/core.md';
+
+/** Core diagnostics (ANA-001/ANA-008): not configurable away by rulesets. */
+export const CORE_RULES: readonly CoreRule[] = [
+  { id: 'CAL0001', title: 'Invalid export structure', category: 'core', defaultSeverity: 'error' },
+  { id: 'CAL0002', title: 'More than one object in a file', category: 'core', defaultSeverity: 'error' },
+  { id: 'CAL0003', title: 'File contains no C/AL object', category: 'core', defaultSeverity: 'warning' },
+  { id: 'CAL0004', title: 'Duplicate object identity', category: 'core', defaultSeverity: 'error' },
+  { id: 'CAL0005', title: 'File could not be read', category: 'core', defaultSeverity: 'error' },
+  { id: 'CAL0010', title: 'C/AL syntax error', category: 'core', defaultSeverity: 'error' },
+  { id: 'CAL0101', title: 'Unknown field or method on record', category: 'core', defaultSeverity: 'error' },
+  { id: 'CAL0102', title: 'Referenced object not found in project', category: 'core', defaultSeverity: 'error' },
+  { id: 'CAL0103', title: 'Unknown procedure on object', category: 'core', defaultSeverity: 'error' },
+  { id: 'CAL0104', title: 'Procedure is LOCAL and not accessible', category: 'core', defaultSeverity: 'error' },
+  { id: 'CAL9001', title: 'Name not resolved by the current model (analysis boundary)', category: 'coverage', defaultSeverity: 'info' },
+  { id: 'CAL9002', title: 'Section analysed structurally only (analysis boundary)', category: 'coverage', defaultSeverity: 'info' },
+  { id: 'CAL9003', title: 'External/dynamic type: members not checked (analysis boundary)', category: 'coverage', defaultSeverity: 'info' },
+];
+
+export function helpUriFor(id: string): string {
+  return `${HELP_BASE}#${id.toLowerCase()}`;
+}
+
+export function sortDiagnostics(d: CalDiagnostic[]): CalDiagnostic[] {
+  return [...d].sort(
+    (a, b) =>
+      a.file.localeCompare(b.file) ||
+      a.range.start.line - b.range.start.line ||
+      a.range.start.character - b.range.start.character ||
+      a.id.localeCompare(b.id),
+  );
+}

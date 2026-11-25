@@ -1,0 +1,99 @@
+{
+  "name": "cal-workbench-vscode",
+  "displayName": "C/AL Workbench",
+  "description": "Database-free C/AL development for Dynamics NAV text exports: symbol packages, live diagnostics, go to definition.",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "cal-workbench-preview",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "main": "./dist/extension.js",
+  "l10n": "./l10n",
+  "activationEvents": [
+    "workspaceContains:calconfig.json",
+    "onLanguage:cal"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "%untrusted.description%"
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "cal",
+        "aliases": [
+          "C/AL",
+          "cal"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "cal",
+        "scopeName": "source.cal",
+        "path": "./syntaxes/cal.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "calWorkbench.setupProject",
+        "title": "%command.setupProject%",
+        "category": "C/AL"
+      },
+      {
+        "command": "calWorkbench.createSymbolPackages",
+        "title": "%command.createSymbolPackages%",
+        "category": "C/AL"
+      },
+      {
+        "command": "calWorkbench.rebuildSymbolPackages",
+        "title": "%command.rebuildSymbolPackages%",
+        "category": "C/AL"
+      },
+      {
+        "command": "calWorkbench.showSymbolStatus",
+        "title": "%command.showSymbolStatus%",
+        "category": "C/AL"
+      }
+    ],
+    "configuration": {
+      "title": "C/AL Workbench",
+      "properties": {
+        "calWorkbench.liveAnalysis.debounceMs": {
+          "type": "number",
+          "default": 300,
+          "minimum": 0,
+          "maximum": 5000,
+          "description": "%config.debounce%"
+        }
+      }
+    },
+    "jsonValidation": [
+      {
+        "fileMatch": "calconfig.json",
+        "url": "./schemas/calconfig.schema.json"
+      }
+    ]
+  },
+  "scripts": {
+    "bundle": "node esbuild.mjs",
+    "package": "vsce package --no-dependencies",
+    "test:e2e": "node test-e2e/run.mjs"
+  },
+  "devDependencies": {
+    "@cal-workbench/core": "0.1.0",
+    "@cal-workbench/language-server": "0.1.0",
+    "@types/vscode": "1.95.0",
+    "vscode-languageclient": "11.0.0",
+    "@vscode/test-electron": "3.1.0"
+  }
+}

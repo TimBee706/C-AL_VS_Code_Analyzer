@@ -1,0 +1,36 @@
+OBJECT Page 50000 CW Customer Card
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=CW1.00;
+  }
+  PROPERTIES
+  {
+    SourceTable=Table50000;
+    PageType=Card;
+  }
+  CONTROLS
+  {
+    { 1   ;0   ;Container ;
+                ContainerType=ContentArea }
+
+    { 2   ;1   ;Group     ;
+                GroupType=Group }
+
+    { 3   ;2   ;Field     ;
+                SourceExpr="No." }
+
+    { 4   ;2   ;Field     ;
+                SourceExpr=Name }
+
+  }
+  CODE
+  {
+
+    BEGIN
+    END.
+  }
+}

@@ -1,0 +1,22 @@
+# Core diagnostics
+
+Core diagnostics come from parsing and binding. They are always active and cannot be disabled or
+downgraded by rulesets (ANA-001, ANA-008). Optional cops (`CALCodeCop`, …) are not implemented yet.
+
+| ID | Severity | Meaning |
+|---|---|---|
+| <a id="cal0001"></a>CAL0001 | error | Invalid export structure (header, sections, rows, properties). |
+| <a id="cal0002"></a>CAL0002 | error | More than one object in a file; none of them is indexed (WS-003). |
+| <a id="cal0003"></a>CAL0003 | warning | File matched the include globs but contains no `OBJECT` header. Narrow `sources.include`. |
+| <a id="cal0004"></a>CAL0004 | error | Duplicate object identity `(type, id)`; the object is not indexed until resolved (WS-004). |
+| <a id="cal0005"></a>CAL0005 | error | File could not be read (I/O, size limit). |
+| <a id="cal0010"></a>CAL0010 | error | C/AL syntax error inside code (triggers, procedures). Parsing recovers locally. |
+| <a id="cal0101"></a>CAL0101 | error | Member is not a field, procedure or built-in method of the referenced table; also field-name arguments of `SETRANGE`, `TESTFIELD`, `CALCFIELDS`, … |
+| <a id="cal0102"></a>CAL0102 | error | A statically referenced object (`Record 18`, `Codeunit 80`) is not part of the project. Member checks on it are skipped (no cascade). |
+| <a id="cal0103"></a>CAL0103 | error | Not a procedure of the referenced codeunit. |
+| <a id="cal0104"></a>CAL0104 | error | Procedure is `LOCAL` to another object. |
+| <a id="cal9001"></a>CAL9001 | info (coverage) | Simple name not resolved by the current platform model. Reported as an analysis boundary, not an error, until the built-in model is `tested`. |
+| <a id="cal9002"></a>CAL9002 | info (coverage) | Object type or section preserved structurally but not analysed semantically yet. |
+| <a id="cal9003"></a>CAL9003 | info (coverage) | Reserved: external/dynamic types (DotNet, Automation, Variant, RecordRef) — members not checked. Currently counted in `coverage.missingExternalMetadata` only. |
+
+Coverage counters in the build result are computed independently of visible diagnostics (§7.3).

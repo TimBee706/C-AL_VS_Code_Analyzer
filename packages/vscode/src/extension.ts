@@ -1,0 +1,337 @@
+import * as vscode from 'vscode';
+import * as path from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync, mkdirSync, openSync, readSync, closeSync } from 'node:fs';
+import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from 'vscode-languageclient/node';
+import {
+  CONFIG_FILE,
+  createSymbolPackages,
+  defaultConfig,
+  loadConfig,
+  PackageLockedError,
+  PackagePolicyError,
+  PROFILES,
+  removeToolOwnedDirectory,
+  symbolPackageStatus,
+} from '@cal-workbench/core';
+
+const OBJECT_HEADER = /^OBJECT (Table|Codeunit|Page|Form|Report|XMLport|MenuSuite|Dataport|Query) \d+ /i;
+
+let client: LanguageClient | undefined;
+let output: vscode.LogOutputChannel;
+let packageRunning = false;
+
+const t = vscode.l10n.t;
+
+// ---------------------------------------------------------------------------------------------
+// Project roots
+
+function projectRoots(): string[] {
+  return (vscode.workspace.workspaceFolders ?? [])
+    .map((f) => f.uri.fsPath)
+    .filter((p) => existsSync(path.join(p, CONFIG_FILE)));
+}
+
+async function pickProjectRoot(requireConfig: boolean): Promise<string | undefined> {
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  const candidates = requireConfig ? projectRoots() : folders.map((f) => f.uri.fsPath);
+  if (candidates.length === 0) {
+    if (requireConfig) {
+      const setup = t('Set up project');
+      const choice = await vscode.window.showWarningMessage(t('No C/AL project found. A workspace folder with calconfig.json is required.'), setup);
+      if (choice === setup) await vscode.commands.executeCommand('calWorkbench.setupProject');
+    } else void vscode.window.showWarningMessage(t('Open the folder containing your C/AL exports first.'));
+    return undefined;
+  }
+  if (candidates.length === 1) return candidates[0];
+  const pick = await vscode.window.showQuickPick(
+    candidates.map((c) => ({ label: path.basename(c), description: c, root: c })),
+    { placeHolder: t('Select the C/AL project') },
+  );
+  return pick?.root;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Language assignment (UX-009): only files under a C/AL project that start with an object header
+
+function firstLine(file: string): string {
+  try {
+    const fd = openSync(file, 'r');
+    const buf = Buffer.alloc(120);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    closeSync(fd);
+    return buf.subarray(0, n).toString('latin1').split(/\r?\n/)[0];
+  } catch {
+    return '';
+  }
+}
+
+function isInsideProject(file: string): boolean {
+  return projectRoots().some((r) => {
+    const rel = path.relative(r, file);
+    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+  });
+}
+
+async function maybeAssignLanguage(doc: vscode.TextDocument): Promise<void> {
+  if (doc.uri.scheme !== 'file' || doc.languageId === 'cal') return;
+  if (doc.languageId !== 'plaintext') return;
+  if (!/\.txt$/i.test(doc.uri.fsPath) || !isInsideProject(doc.uri.fsPath)) return;
+  const line = doc.lineCount > 0 ? doc.lineAt(0).text : firstLine(doc.uri.fsPath);
+  if (OBJECT_HEADER.test(line)) await vscode.languages.setTextDocumentLanguage(doc, 'cal');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Setup (J1, UX-012): preview and explicit consent before writing anything
+
+function detectObjectFolders(root: string): string[] {
+  const found: string[] = [];
+  let entries: string[] = [];
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return found;
+  }
+  for (const name of entries.sort()) {
+    if (name.startsWith('.') || name === 'node_modules') continue;
+    const dir = path.join(root, name);
+    try {
+      if (!statSync(dir).isDirectory()) continue;
+      const sample = readdirSync(dir).filter((f) => /\.txt$/i.test(f)).slice(0, 20);
+      if (sample.some((f) => OBJECT_HEADER.test(firstLine(path.join(dir, f))))) found.push(name);
+    } catch {
+      // unreadable folder: ignore
+    }
+  }
+  return found;
+}
+
+async function setupProject(): Promise<void> {
+  if (!vscode.workspace.isTrusted) {
+    void vscode.window.showWarningMessage(t('Project setup writes files and is disabled in untrusted workspaces.'));
+    return;
+  }
+  const root = await pickProjectRoot(false);
+  if (!root) return;
+  const configPath = path.join(root, CONFIG_FILE);
+  if (existsSync(configPath)) {
+    const open = t('Open calconfig.json');
+    const choice = await vscode.window.showInformationMessage(t('This folder is already set up as a C/AL project.'), open);
+    if (choice === open) await vscode.window.showTextDocument(vscode.Uri.file(configPath));
+    return;
+  }
+  const profile = await vscode.window.showQuickPick(
+    PROFILES.map((p) => ({ label: p.displayName, description: p.id, id: p.id })),
+    { placeHolder: t('Which NAV version produced these exports? (required for a complete build)'), ignoreFocusOut: true },
+  );
+  if (!profile) return;
+  const encodingOk = await vscode.window.showQuickPick(
+    [
+      { label: 'CP850', description: t('DOS Latin 1 — default of C/SIDE text exports'), value: true },
+      { label: t('Other encoding'), description: t('Not supported in this preview'), value: false },
+    ],
+    { placeHolder: t('Encoding of the export files'), ignoreFocusOut: true },
+  );
+  if (!encodingOk) return;
+  if (!encodingOk.value) {
+    void vscode.window.showWarningMessage(t('Only CP850 exports are supported in this preview. Setup cancelled; no files were changed.'));
+    return;
+  }
+
+  const folders = detectObjectFolders(root);
+  const config = defaultConfig();
+  config.target.version = profile.id;
+  if (folders.length > 0) config.sources.include = folders.map((f) => `${f}/**/*.txt`);
+  const configText = JSON.stringify(config, null, 2) + '\n';
+
+  // settings: add only keys that are not set yet; never rewrite an unparsable settings file
+  const settingsPath = path.join(root, '.vscode', 'settings.json');
+  let settings: Record<string, unknown> = {};
+  let settingsWritable = true;
+  if (existsSync(settingsPath)) {
+    try {
+      settings = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+    } catch {
+      settingsWritable = false;
+    }
+  }
+  const settingsAdditions: Record<string, unknown> = {};
+  if (settings['files.encoding'] === undefined) settingsAdditions['files.encoding'] = 'cp850';
+  if (settings['files.autoGuessEncoding'] === undefined) settingsAdditions['files.autoGuessEncoding'] = false;
+
+  const preview = [
+    `// ${t('Preview — nothing has been written yet.')}`,
+    `// ${t('File')}: ${configPath}`,
+    configText,
+    settingsWritable
+      ? Object.keys(settingsAdditions).length
+        ? `// ${t('Keys added to')} ${settingsPath} (${t('existing settings stay unchanged')}):\n${JSON.stringify(settingsAdditions, null, 2)}`
+        : `// ${settingsPath}: ${t('no changes needed')}`
+      : `// ${settingsPath}: ${t('contains comments or invalid JSON and will NOT be modified. Please set "files.encoding": "cp850" yourself.')}`,
+  ].join('\n');
+  const doc = await vscode.workspace.openTextDocument({ language: 'jsonc', content: preview });
+  await vscode.window.showTextDocument(doc, { preview: true });
+  const create = t('Create');
+  const choice = await vscode.window.showInformationMessage(
+    t('Create calconfig.json for {0} ({1} source folder(s) detected)?', profile.id, folders.length),
+    { modal: true, detail: t('Source files are never modified. Symbol packages are written to .calpackages/ later on request.') },
+    create,
+  );
+  if (choice !== create) return;
+  writeFileSync(configPath, configText, { flag: 'wx' });
+  if (settingsWritable && Object.keys(settingsAdditions).length) {
+    mkdirSync(path.dirname(settingsPath), { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify({ ...settings, ...settingsAdditions }, null, 2) + '\n');
+  }
+  output.appendLine(`[setup] created ${configPath} (profile ${profile.id}, roots: ${config.sources.include.join(', ')})`);
+  await startClient();
+  const build = t('Create symbol packages');
+  const next = await vscode.window.showInformationMessage(t('C/AL project set up. Close and reopen already open export files so they use CP850.'), build);
+  if (next === build) await vscode.commands.executeCommand('calWorkbench.createSymbolPackages');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Symbol packages (PKG-001, PKG-010)
+
+async function offerSaveDirty(): Promise<boolean> {
+  const dirty = vscode.workspace.textDocuments.filter((d) => d.isDirty && d.languageId === 'cal');
+  if (dirty.length === 0) return true;
+  const save = t('Save all and continue');
+  const ignore = t('Continue with saved state');
+  const choice = await vscode.window.showWarningMessage(
+    t('{0} C/AL file(s) have unsaved changes. Symbol packages are built from the files on disk.', dirty.length),
+    { modal: true },
+    save,
+    ignore,
+  );
+  if (choice === save) {
+    await vscode.workspace.saveAll(false);
+    return true;
+  }
+  return choice === ignore;
+}
+
+async function createPackages(rebuild: boolean): Promise<void> {
+  if (!vscode.workspace.isTrusted) {
+    void vscode.window.showWarningMessage(t('Writing symbol packages is disabled in untrusted workspaces.'));
+    return;
+  }
+  if (packageRunning) {
+    void vscode.window.showInformationMessage(t('Symbol packages are already being created.'));
+    return;
+  }
+  const root = await pickProjectRoot(true);
+  if (!root || !(await offerSaveDirty())) return;
+  packageRunning = true;
+  try {
+    const outcome = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: t('C/AL: Creating symbol packages'), cancellable: true },
+      async (progress, token) => {
+        const controller = new AbortController();
+        token.onCancellationRequested(() => controller.abort());
+        if (rebuild) {
+          const loaded = loadConfig(root);
+          removeToolOwnedDirectory(root, loaded.config.packages.directory);
+        }
+        let lastPct = 0;
+        const phases: Record<string, string> = { discover: t('Discovering files'), parse: t('Reading and parsing'), index: t('Collecting declarations'), bind: t('Binding references') };
+        return createSymbolPackages(root, {
+          signal: controller.signal,
+          onProgress: (p) => {
+            const pct = p.phase === 'bind' ? 60 + (p.total ? (40 * p.done) / p.total : 0) : p.phase === 'parse' ? (p.total ? (60 * p.done) / p.total : 0) : lastPct;
+            progress.report({ message: p.total ? `${phases[p.phase]} ${p.done}/${p.total}` : phases[p.phase], increment: Math.max(0, pct - lastPct) });
+            lastPct = Math.max(lastPct, pct);
+          },
+        });
+      },
+    );
+    const { analysis, written } = outcome;
+    const c = analysis.coverage;
+    const errors = analysis.diagnostics.filter((d) => d.severity === 'error').length;
+    const warnings = analysis.diagnostics.filter((d) => d.severity === 'warning').length;
+    output.appendLine(
+      `[packages] ${written.manifest.status}: ${c.objectsIndexed} objects from ${c.filesDiscovered} files → ${written.directory} (generation ${written.manifest.generation}); coverage ${c.status}; ${errors} errors, ${warnings} warnings`,
+    );
+    const problems = t('Show problems');
+    const msg = t(
+      'Symbol packages {0}: {1} objects from {2} files. Coverage: {3}. {4} error(s), {5} warning(s).',
+      written.manifest.status === 'complete' ? t('created') : t('created (partial)'),
+      c.objectsIndexed,
+      c.filesDiscovered,
+      c.status === 'partial' ? t('partial — see output for analysis limits') : t('complete for the supported scope'),
+      errors,
+      warnings,
+    );
+    const choice = await (errors > 0 ? vscode.window.showWarningMessage(msg, problems) : vscode.window.showInformationMessage(msg, problems));
+    if (choice === problems) await vscode.commands.executeCommand('workbench.actions.view.problems');
+    await client?.sendRequest('calWorkbench/reanalyze');
+  } catch (e) {
+    if ((e as Error).name === 'AnalysisCancelledError' || (e as Error).message === 'cancelled') {
+      void vscode.window.showInformationMessage(t('Symbol package creation cancelled. The previous packages remain in effect.'));
+    } else if (e instanceof PackageLockedError) {
+      void vscode.window.showWarningMessage(t('Symbol packages are being written by another process (e.g. calcheck). Try again later.'));
+    } else if (e instanceof PackagePolicyError) {
+      void vscode.window.showErrorMessage((e as Error).message);
+    } else {
+      output.appendLine(`[packages] failed: ${(e as Error).stack ?? e}`);
+      void vscode.window.showErrorMessage(t('Creating symbol packages failed: {0}', (e as Error).message));
+    }
+  } finally {
+    packageRunning = false;
+  }
+}
+
+async function showSymbolStatus(): Promise<void> {
+  const root = await pickProjectRoot(true);
+  if (!root) return;
+  try {
+    const s = symbolPackageStatus(root);
+    const detail = s.manifest ? t('{0} objects · generation {1} · created {2}', s.manifest.objectCount, s.manifest.generation, s.manifest.createdAt) : '';
+    const reasons = s.reasons.length ? `\n${s.reasons.join('\n')}` : '';
+    const create = t('Create symbol packages');
+    const choice = await vscode.window.showInformationMessage(t('Symbol packages: {0}', s.status), { modal: true, detail: `${detail}${reasons}` }, create);
+    if (choice === create) await vscode.commands.executeCommand('calWorkbench.createSymbolPackages');
+  } catch (e) {
+    void vscode.window.showErrorMessage((e as Error).message);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Language client
+
+async function startClient(): Promise<void> {
+  if (client) return;
+  const roots = projectRoots();
+  if (roots.length === 0) return;
+  const serverModule = path.join(__dirname, 'server.js');
+  const serverOptions: ServerOptions = {
+    run: { module: serverModule, transport: TransportKind.ipc },
+    debug: { module: serverModule, transport: TransportKind.ipc, options: { execArgv: ['--nolazy', '--inspect=6009'] } },
+  };
+  const clientOptions: LanguageClientOptions = {
+    documentSelector: [{ scheme: 'file', language: 'cal' }],
+    synchronize: { fileEvents: [vscode.workspace.createFileSystemWatcher('**/*.{txt,TXT}'), vscode.workspace.createFileSystemWatcher(`**/${CONFIG_FILE}`)] },
+    initializationOptions: { debounceMs: vscode.workspace.getConfiguration('calWorkbench').get<number>('liveAnalysis.debounceMs', 300) },
+    outputChannel: output,
+  };
+  client = new LanguageClient('calWorkbench', 'C/AL Workbench', serverOptions, clientOptions);
+  await client.start();
+}
+
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  output = vscode.window.createOutputChannel('C/AL', { log: true });
+  context.subscriptions.push(
+    output,
+    vscode.commands.registerCommand('calWorkbench.setupProject', setupProject),
+    vscode.commands.registerCommand('calWorkbench.createSymbolPackages', () => createPackages(false)),
+    vscode.commands.registerCommand('calWorkbench.rebuildSymbolPackages', () => createPackages(true)),
+    vscode.commands.registerCommand('calWorkbench.showSymbolStatus', showSymbolStatus),
+    vscode.workspace.onDidOpenTextDocument((d) => void maybeAssignLanguage(d)),
+  );
+  for (const d of vscode.workspace.textDocuments) void maybeAssignLanguage(d);
+  await startClient();
+}
+
+export async function deactivate(): Promise<void> {
+  await client?.stop();
+  client = undefined;
+}

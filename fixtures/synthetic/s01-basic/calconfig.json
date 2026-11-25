@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "target": { "version": "NAV2018", "build": null },
+  "sources": {
+    "include": ["Tables/**/*.txt", "Codeunits/**/*.txt", "Pages/**/*.txt"],
+    "exclude": [".calpackages/**", ".calbuild/**"],
+    "encoding": "cp850"
+  },
+  "packages": { "directory": ".calpackages" },
+  "build": { "directory": ".calbuild", "warningsAsErrors": false, "strictCoverage": false },
+  "analysis": { "preset": "legacy-safe", "enabled": true, "analyzers": ["CALCodeCop", "CALQualityCop", "CALCompatibilityCop", "CALUICop"], "ruleset": null }
+}
