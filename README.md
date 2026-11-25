@@ -24,7 +24,14 @@ node packages/cli/dist/main.js check   --project <Exportordner>              # p
 node packages/cli/dist/main.js symbols --project <Exportordner>              # Symbolpakete nach .calpackages/
 node packages/cli/dist/main.js build   --project <Exportordner> --format json # Pakete + .calbuild/report.json
 node packages/cli/dist/main.js symbols --status --project <Exportordner>
+node packages/cli/dist/main.js rules   --project <Exportordner>              # Regeln mit wirksamer Aktion
 ```
+
+Regeln: Core-Diagnosen (Syntax, Bindung, Typen) sind immer aktiv. Optionale Cops (`CALCodeCop`,
+`CALQualityCop`) steuert `analysis` in `calconfig.json` (Preset `legacy-safe`, `recommended`, `strict`)
+und ein Projekt-Ruleset `cal.ruleset.json` mit `Error`/`Warning`/`Info`/`Hidden`/`None` –
+siehe [Cops](docs/rules/cops.md). Im Editor: **C/AL: Analyzer konfigurieren**, **Regel konfigurieren**
+(auch als Schnellkorrektur an jeder Diagnose) und **Ruleset öffnen**.
 
 Exitcodes: `0` ok · `1` Quelltext-/Analysegate verletzt · `2` Konfiguration/I/O/Tool · `3` blockierte
 Policyaktion · `4` Abbruch. JSON erscheint ausschließlich auf stdout.
@@ -49,7 +56,7 @@ Projektartefakte behandeln und nicht versionieren.
 | `packages/language-server` | LSP server: overlays, diagnostics, definition, hover, references, outline |
 | `packages/vscode` | VS Code client: commands, TextMate grammar, setup, language client |
 
-- Specs per step: [`docs/specs/`](docs/specs) · ADRs: [`docs/adr/`](docs/adr) · Core rules: [`docs/rules/core.md`](docs/rules/core.md)
+- Specs per step: [`docs/specs/`](docs/specs) · ADRs: [`docs/adr/`](docs/adr) · Core rules: [`docs/rules/core.md`](docs/rules/core.md) · Cops: [`docs/rules/cops.md`](docs/rules/cops.md)
 - Diagnostic and build JSON contracts: [`docs/specs/S01-vertical-slice/design.md`](docs/specs/S01-vertical-slice/design.md)
 - Agent usage (Copilot CLI, Claude Code): [`docs/agents.md`](docs/agents.md)
 - Fixtures are synthetic; provenance: [`fixtures/synthetic/PROVENANCE.md`](fixtures/synthetic/PROVENANCE.md)

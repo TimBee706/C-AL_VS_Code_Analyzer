@@ -1,4 +1,6 @@
 import {
+  CodeAction,
+  CodeActionKind,
   createConnection,
   Diagnostic,
   DiagnosticSeverity,
@@ -289,6 +291,7 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
       hoverProvider: true,
       referencesProvider: true,
       documentSymbolProvider: true,
+      codeActionProvider: { codeActionKinds: [CodeActionKind.QuickFix] },
       workspace: supportsFolders ? { workspaceFolders: { supported: true, changeNotifications: true } } : undefined,
     },
     serverInfo: { name: 'C/AL Workbench Language Server', version: TOOL_VERSION },
@@ -355,6 +358,14 @@ async function targetAt(uri: string, position: Pos): Promise<{ target: SymbolTar
   if (contains(obj.location.range, position)) return { target: { kind: 'object', object: obj }, project };
   return undefined;
 }
+
+/** "Configure rule …" for every C/AL diagnostic under the cursor (ANA-009); the client writes the ruleset. */
+connection.onCodeAction((params): CodeAction[] => {
+  const ids = [...new Set(params.context.diagnostics.filter((d) => d.source === 'C/AL Workbench' && typeof d.code === 'string').map((d) => d.code as string))];
+  return ids
+    .filter((id) => id !== 'CAL0007')
+    .map((id) => ({ title: `Configure rule ${id}…`, kind: CodeActionKind.QuickFix, command: { title: `Configure rule ${id}…`, command: 'calWorkbench.configureRule', arguments: [id] } }));
+});
 
 connection.onReferences(async (params): Promise<Location[]> => {
   const hit = await targetAt(params.textDocument.uri, params.position);

@@ -14,6 +14,7 @@ import {
   PackageLockedError,
   PackagePolicyError,
   removeToolOwnedDirectory,
+  ruleCatalog,
   symbolPackageStatus,
   toBuildResult,
   TOOL_VERSION,
@@ -31,8 +32,8 @@ interface Options {
   rest: string[];
 }
 
-const IMPLEMENTED = ['check', 'symbols', 'build', 'rebuild'];
-const PLANNED = ['init', 'doctor', 'watch', 'rules'];
+const IMPLEMENTED = ['check', 'symbols', 'build', 'rebuild', 'rules'];
+const PLANNED = ['init', 'doctor', 'watch'];
 
 const HELP = `calcheck ${TOOL_VERSION} — database-free static analysis for C/AL text exports
 
@@ -43,7 +44,8 @@ Commands:
   symbols          Create/update symbol packages (.calpackages/). --status shows package state.
   build            Create symbol packages and write the build report (.calbuild/report.json).
   rebuild          Delete only tool-owned package/build output, then build.
-  (planned)        init, doctor, watch, rules list — not available in this preview (see docs/specs).
+  rules [<id>]     List all rules with their effective action for this project (or one rule).
+  (planned)        init, doctor, watch — not available in this preview (see docs/specs).
 
 Options:
   --project <dir>        Project root containing calconfig.json (default: current directory).
@@ -131,6 +133,30 @@ function printText(result: BuildResult, showInfo: boolean): void {
   process.stdout.write(out.join('\n') + '\n');
 }
 
+/** `calcheck rules [<id>]`: catalogue with effective actions and their source (ANA-004, ANA-009). */
+function printRules(o: Options, loaded: ReturnType<typeof loadConfig>): number {
+  let rules = ruleCatalog(loaded.config.analysis, loaded.ruleset);
+  const wanted = o.rest[0];
+  if (wanted) {
+    rules = rules.filter((r) => r.id.toUpperCase() === wanted.toUpperCase());
+    if (!rules.length) return toolError(o, `Unknown rule id '${wanted}'.`, EXIT.toolError);
+  }
+  if (o.format === 'json') {
+    process.stdout.write(JSON.stringify({ schemaVersion: 1, command: 'rules', toolVersion: TOOL_VERSION, preset: loaded.config.analysis.preset, ruleset: loaded.ruleset?.relativePath ?? null, rules }, null, 2) + '\n');
+    return EXIT.ok;
+  }
+  const out = [`Preset: ${loaded.config.analysis.preset} · Ruleset: ${loaded.ruleset?.relativePath ?? '(none)'} · Cops ${loaded.config.analysis.enabled ? 'enabled' : 'disabled'}`, ''];
+  for (const r of rules) {
+    out.push(`${r.id.padEnd(8)} ${r.effectiveAction.padEnd(8)} ${`(${r.source})`.padEnd(20)} ${r.analyzer.padEnd(20)} ${r.title}`);
+    if (wanted) {
+      if (r.description) out.push('', r.description);
+      out.push('', `Default: ${r.defaultAction} · Configurable: ${r.configurable}${r.confidence ? ` · Confidence: ${r.confidence}` : ''}`, `Help: ${r.helpUri}`);
+    }
+  }
+  process.stdout.write(out.join('\n') + '\n');
+  return EXIT.ok;
+}
+
 function toolError(o: Options, message: string, code: number): number {
   if (o.format === 'json') {
     process.stdout.write(JSON.stringify({ schemaVersion: 1, command: o.command, status: 'tool-error', toolVersion: TOOL_VERSION, error: message }, null, 2) + '\n');
@@ -162,6 +188,18 @@ async function run(argv: string[]): Promise<number> {
   if (!existsSync(o.project)) return toolError(o, `Project directory not found: ${o.project}`, EXIT.toolError);
 
   const loaded = loadConfig(o.project);
+  if (loaded.ruleset?.problems.length) {
+    // Ruleset problems are configuration errors too (ANA-006, CLI-005).
+    const rs = loaded.ruleset;
+    const map = new LineMap(rs.rawText ?? '');
+    const problems = rs.problems.map((p) => ({ id: 'CAL0007', file: rs.relativePath, message: p.message, range: map.rangeOf(p.start, p.end) }));
+    if (o.format === 'json') {
+      process.stdout.write(JSON.stringify({ schemaVersion: 1, command: o.command, status: 'tool-error', toolVersion: TOOL_VERSION, error: 'Invalid ruleset', configProblems: problems }, null, 2) + '\n');
+    } else {
+      for (const p of problems) log(`${p.file}(${p.range.start.line + 1},${p.range.start.character + 1}): error CAL0007: ${p.message}`);
+    }
+    if (!loaded.problems.length) return EXIT.toolError;
+  }
   if (loaded.problems.length > 0) {
     // Configuration problems are tool/config errors, never source errors (CLI-005).
     const text = loaded.rawText ?? '';
@@ -178,6 +216,8 @@ async function run(argv: string[]): Promise<number> {
     return EXIT.toolError;
   }
   if (!loaded.configPath) log('calcheck: no calconfig.json found — exploration mode with default settings; profile not confirmed.');
+
+  if (o.command === 'rules') return printRules(o, loaded);
 
   const controller = new AbortController();
   process.once('SIGINT', () => controller.abort());

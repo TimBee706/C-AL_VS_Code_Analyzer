@@ -14,7 +14,9 @@ export interface CalConfig {
   analysis: { preset: 'legacy-safe' | 'recommended' | 'strict'; enabled: boolean; analyzers: string[]; ruleset: string | null };
 }
 
-export const KNOWN_ANALYZERS = ['CALCodeCop', 'CALQualityCop', 'CALCompatibilityCop', 'CALUICop'] as const;
+import { KNOWN_ANALYZERS } from '../analyzers/rules';
+import { loadRuleset, RulesetState } from './ruleset';
+export { KNOWN_ANALYZERS };
 
 export function defaultConfig(): CalConfig {
   return {
@@ -49,6 +51,8 @@ export interface LoadedConfig {
   rawText?: string;
   /** Offset of a JSON syntax error, if the file could not be parsed. */
   syntaxErrorOffset?: number;
+  /** Project ruleset named by `analysis.ruleset` (S06), if configured. */
+  ruleset?: RulesetState;
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -198,7 +202,10 @@ export function loadConfig(root: string): LoadedConfig {
     };
   }
   const { config, problems } = validateConfig(raw);
-  return { config, configPath, problems, profileConfirmed: config.target.version !== null, hash: sha256(JSON.stringify(config)), rawText };
+  const ruleset = config.analysis.ruleset ? loadRuleset(root, config.analysis.ruleset) : undefined;
+  if (ruleset?.referenceProblem) problems.push({ path: 'analysis.ruleset', message: ruleset.referenceProblem });
+  const hash = sha256(JSON.stringify(ruleset ? { config, rules: [...ruleset.rules] } : config));
+  return { config, configPath, problems, profileConfirmed: config.target.version !== null, hash, rawText, ruleset };
 }
 
 /** Offset from a V8 JSON.parse message ("at position N" or "line L column C"). */
