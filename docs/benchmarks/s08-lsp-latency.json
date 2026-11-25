@@ -1,0 +1,50 @@
+{
+  "date": "2026-11-25T10:59:26.511Z",
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "memoryGiB": 15.7,
+    "node": "v22.23.5",
+    "platform": "linux"
+  },
+  "workspace": {
+    "kind": "synthetic (S03 + table copies)",
+    "files": 509,
+    "bytes": 1464863,
+    "profile": "NAV2018"
+  },
+  "runs": 50,
+  "coldStartToFirstDiagnosticsMs": 501,
+  "latencyMs": {
+    "completion (cached)": {
+      "p50": 0.6,
+      "p95": 1.7,
+      "max": 352.4
+    },
+    "hover (cached)": {
+      "p50": 0.2,
+      "p95": 0.4,
+      "max": 0.8
+    },
+    "definition (cached)": {
+      "p50": 0.2,
+      "p95": 0.2,
+      "max": 0.5
+    },
+    "signatureHelp (cached)": {
+      "p50": 0.2,
+      "p95": 0.4,
+      "max": 1
+    },
+    "semanticTokens (cached)": {
+      "p50": 0.3,
+      "p95": 0.5,
+      "max": 1.3
+    },
+    "completion after edit (re-analysis)": {
+      "p50": 110.3,
+      "p95": 138.2,
+      "max": 141.6
+    }
+  }
+}

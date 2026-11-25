@@ -51,10 +51,23 @@ export interface BindCoverage {
   boundProperties: number;
 }
 
+/** A procedure or trigger body with the names visible in it (S08: completion, signature help). */
+export interface CodeScope {
+  /** Offsets of the whole procedure/trigger (declarations and body). */
+  start: number;
+  end: number;
+  /** Locals, parameters, return variable and implicit variables (Rec, CurrPage, data items, ...). */
+  variables: VariableSymbol[];
+  /** Record whose fields are visible unqualified (table, SourceTable, data item). */
+  implicitRecord?: Extract<TypeInfo, { kind: 'record' }>;
+  procedure?: string;
+}
+
 export interface BindResult {
   references: Reference[];
   diagnostics: CalDiagnostic[];
   coverage: BindCoverage;
+  scopes: CodeScope[];
 }
 
 interface RecordCtx {
@@ -108,6 +121,7 @@ function lookups(o: ObjectSymbol) {
  */
 export class Binder {
   private readonly references: Reference[] = [];
+  private readonly scopes: CodeScope[] = [];
   private readonly diagnostics: CalDiagnostic[] = [];
   private readonly coverage: BindCoverage = { unresolvedNames: 0, unsupportedConstructs: 0, missingExternalMetadata: 0, unresolvedStaticReferences: 0, boundProperties: 0 };
   private readonly self: ObjectSymbol;
@@ -316,7 +330,7 @@ export class Binder {
   }
 
   private result(): BindResult {
-    return { references: this.references, diagnostics: this.diagnostics, coverage: this.coverage };
+    return { references: this.references, diagnostics: this.diagnostics, coverage: this.coverage, scopes: this.scopes };
   }
 
   // ---- declarations ---------------------------------------------------------------------
@@ -383,6 +397,7 @@ export class Binder {
     }
     this.declareLocals(scope, parentId, p.variables);
     scope.procedure = { name: p.name.name, hasReturn: !!p.returnType };
+    this.recordScope(p.start, p.end, scope);
     if (procSym) this.addRef(p.name, { kind: 'procedure', object: this.self, procedure: procSym });
     if (p.body) this.bindStatement(p.body, scope, globals);
   }
@@ -403,11 +418,18 @@ export class Binder {
         });
       }
     }
-    this.bindTrigger(prop.trigger, scope, globals, `${this.self.symbolId}/trigger:${prop.name.toUpperCase()}@${prop.start}`);
+    this.bindTrigger(prop.trigger, scope, globals, `${this.self.symbolId}/trigger:${prop.name.toUpperCase()}@${prop.start}`, prop.valueSpan);
   }
 
-  private bindTrigger(t: TriggerBody, scope: Scope, globals: Map<string, VariableSymbol>, parentId: string): void {
+  private recordScope(start: number, end: number, scope: Scope): void {
+    const variables = [...scope.implicit.values(), ...scope.parameters.values(), ...(scope.returnVar ? [scope.returnVar] : []), ...scope.locals.values()];
+    this.scopes.push({ start, end, variables, implicitRecord: scope.implicitRecord?.type, procedure: scope.procedure?.name });
+  }
+
+  private bindTrigger(t: TriggerBody, scope: Scope, globals: Map<string, VariableSymbol>, parentId: string, span: Span = t): void {
     this.declareLocals(scope, parentId, t.variables);
+    // the property value span stays valid while the code is incomplete (completion while typing)
+    this.recordScope(span.start, span.end, scope);
     if (t.body) this.bindStatement(t.body, scope, globals);
   }
 

@@ -39,6 +39,11 @@ und ein Projekt-Ruleset `cal.ruleset.json` mit `Error`/`Warning`/`Info`/`Hidden`
 siehe [Cops](docs/rules/cops.md). Im Editor: **C/AL: Analyzer konfigurieren**, **Regel konfigurieren**
 (auch als Schnellkorrektur an jeder Diagnose) und **Ruleset öffnen**.
 
+Im Editor: Diagnosen beim Tippen, Vervollständigung (Variablen, Felder, Methoden, Optionswerte nach
+`::`, Objekte nach `DATABASE::`), Signaturhilfe für eigene Prozeduren, semantische Hervorhebung,
+Faltung, Hover, Gehe zu Definition, Referenzen und Gliederung – alles auf dem ungespeicherten Text.
+Latenz (synthetisch gemessen): [S08-Abnahme](docs/specs/S08-language-services/acceptance.md).
+
 Exitcodes: `0` ok · `1` Quelltext-/Analysegate verletzt · `2` Konfiguration/I/O/Tool · `3` blockierte
 Policyaktion · `4` Abbruch. JSON erscheint ausschließlich auf stdout.
 
