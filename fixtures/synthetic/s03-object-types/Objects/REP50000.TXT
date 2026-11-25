@@ -1,0 +1,84 @@
+OBJECT Report 50000 CW Customer List
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=CW1.00;
+  }
+  PROPERTIES
+  {
+  }
+  DATASET
+  {
+    { 1   ;    ;DataItem;Customer            ;
+               DataItemTable=Table50000;
+               DataItemTableView=SORTING(No.);
+               OnAfterGetRecord=BEGIN
+                                  IF Blocked <> Blocked::" " THEN
+                                    CurrReport.SKIP;
+                                END;
+
+               ReqFilterFields=No.,Name }
+
+    { 2   ;1   ;Column  ;No_Customer         ;
+               SourceExpr="No." }
+
+    { 3   ;1   ;Column  ;Name_Customer       ;
+               SourceExpr=Name }
+
+    { 4   ;1   ;Column  ;Balance_Customer    ;
+               SourceExpr="Balance (LCY)" }
+
+  }
+  REQUESTPAGE
+  {
+    PROPERTIES
+    {
+    }
+    CONTROLS
+    {
+      { 1   ;0   ;Container ;
+                  ContainerType=ContentArea }
+
+      { 2   ;1   ;Group     ;
+                  CaptionML=ENU=Options }
+
+      { 3   ;2   ;Field     ;
+                  Name=ShowBlocked;
+                  CaptionML=ENU=Show Blocked;
+                  SourceExpr=ShowBlocked }
+
+    }
+  }
+  LABELS
+  {
+    { 1   ;ReportTitleLbl      ;CaptionML=[DEU=Debitorenliste;
+                                          ENU=Customer List] }
+  }
+  CODE
+  {
+    VAR
+      ShowBlocked@1000 : Boolean;
+
+    BEGIN
+    END.
+  }
+  RDLDATA
+  {
+    <?xml version="1.0" encoding="utf-8"?>
+<Report xmlns="http://schemas.microsoft.com/sqlserver/reporting/2010/01/reportdefinition">
+  <DataSets>
+    <DataSet Name="DataSet_Result">
+      <Fields>
+        <Field Name="No_Customer">
+          <DataField>No_Customer</DataField>
+        </Field>
+      </Fields>
+    </DataSet>
+  </DataSets>
+</Report>
+    END_OF_RDLDATA
+  }
+}

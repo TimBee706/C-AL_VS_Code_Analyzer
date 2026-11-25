@@ -1,5 +1,5 @@
 import type { Range } from '../source-model/line-map';
-import type { ObjectType } from '../export-parser/model';
+import type { ElementKind, ObjectType } from '../export-parser/model';
 
 /** Semantic type information used by binder and hover. */
 export type TypeInfo =
@@ -50,6 +50,21 @@ export interface ProcedureSymbol {
   location: Location;
 }
 
+/** Control, action, data item, column, XMLport node, query element, menu node or label (S03). */
+export interface ElementSymbol {
+  symbolId: string;
+  kind: ElementKind;
+  elementType: string;
+  id?: string;
+  indent?: number;
+  name?: string;
+  /** Section path, e.g. CONTROLS, DATASET, REQUESTPAGE/CONTROLS. */
+  section: string;
+  /** Static object reference of the element (DataItemTable, SourceTable, RunObject, ...). */
+  objectRef?: { type: ObjectType; id?: number; name?: string };
+  location: Location;
+}
+
 export type ExtractionStatus = 'complete' | 'partial';
 
 export interface ObjectSymbol {
@@ -67,6 +82,7 @@ export interface ObjectSymbol {
   fields: FieldSymbol[];
   procedures: ProcedureSymbol[];
   globals: VariableSymbol[];
+  elements: ElementSymbol[];
   extraction: ExtractionStatus;
   /** Why extraction is partial (sections not modelled, syntax errors in declarations, ...). */
   extractionNotes: string[];

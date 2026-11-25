@@ -1,0 +1,40 @@
+OBJECT Form 50000 CW Customer List
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=CW1.00;
+  }
+  PROPERTIES
+  {
+    Width=9550;
+    Height=6710;
+    Editable=No;
+    TableBoxID=1;
+    SourceTable=Table50000;
+  }
+  CONTROLS
+  {
+    { 1   ;TableBox     ;220  ;220  ;9110 ;5500 ;HorzGlue=Both;
+                                                 VertGlue=Both }
+    { 2   ;TextBox      ;0    ;0    ;1700 ;0    ;ParentControl=1;
+                                                 InColumn=Yes;
+                                                 SourceExpr="No." }
+    { 3   ;TextBox      ;0    ;0    ;4400 ;0    ;ParentControl=1;
+                                                 InColumn=Yes;
+                                                 SourceExpr=Name }
+    { 4   ;CommandButton;6720 ;5940 ;2200 ;550  ;HorzGlue=Right;
+                                                 VertGlue=Bottom;
+                                                 PushAction=RunObject;
+                                                 RunObject=Report 50000;
+                                                 CaptionML=ENU=Print }
+  }
+  CODE
+  {
+
+    BEGIN
+    END.
+  }
+}

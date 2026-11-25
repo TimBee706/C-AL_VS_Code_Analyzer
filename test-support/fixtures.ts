@@ -5,6 +5,8 @@ import * as iconv from 'iconv-lite';
 
 export const REPO = path.resolve(__dirname, '..');
 export const S01 = path.join(REPO, 'fixtures/synthetic/s01-basic');
+export const S03 = path.join(REPO, 'fixtures/synthetic/s03-object-types');
+export const S03_CLASSIC = path.join(REPO, 'fixtures/synthetic/s03-nav2009-classic');
 
 /** Copy a fixture set into a fresh temp directory so tests can mutate it. */
 export function copyFixture(dir = S01): string {

@@ -13,6 +13,8 @@ export type ProfileId =
   | 'NAV2017'
   | 'NAV2018';
 
+import type { ObjectType } from '../export-parser/model';
+
 export type EvidenceStatus = 'planned' | 'experimental' | 'tested' | 'verified';
 
 export interface TargetProfile {
@@ -24,21 +26,28 @@ export interface TargetProfile {
   classicObjectsPossible: boolean;
   /** Events/subscribers (EventSubscriber attributes) available. */
   events: boolean;
+  /** Object types that can occur in an export of this profile (LNG-012). */
+  objectTypes: readonly ObjectType[];
   status: Record<'exportStructure' | 'language' | 'builtins' | 'triggers' | 'properties', EvidenceStatus>;
 }
+
+/** NAV 2009 family: RTC pages next to classic forms/dataports; no queries. */
+const TYPES_2009: readonly ObjectType[] = ['Table', 'Form', 'Page', 'Report', 'Dataport', 'XMLport', 'Codeunit', 'MenuSuite'];
+/** NAV 2013+: forms and dataports were removed, queries were added. */
+const TYPES_2013: readonly ObjectType[] = ['Table', 'Page', 'Report', 'XMLport', 'Query', 'Codeunit', 'MenuSuite'];
 
 const planned = { exportStructure: 'planned', language: 'planned', builtins: 'planned', triggers: 'planned', properties: 'planned' } as const;
 
 export const PROFILES: readonly TargetProfile[] = [
-  { id: 'NAV2009', displayName: 'Dynamics NAV 2009', generation: 2009, classicObjectsPossible: true, events: false, status: { ...planned } },
-  { id: 'NAV2009SP1', displayName: 'Dynamics NAV 2009 SP1', generation: 2009, classicObjectsPossible: true, events: false, status: { ...planned } },
-  { id: 'NAV2009R2', displayName: 'Dynamics NAV 2009 R2', generation: 2009, classicObjectsPossible: true, events: false, status: { ...planned } },
-  { id: 'NAV2013', displayName: 'Dynamics NAV 2013', generation: 2013, classicObjectsPossible: false, events: false, status: { ...planned } },
-  { id: 'NAV2013R2', displayName: 'Dynamics NAV 2013 R2', generation: 2013, classicObjectsPossible: false, events: false, status: { ...planned } },
-  { id: 'NAV2015', displayName: 'Dynamics NAV 2015', generation: 2015, classicObjectsPossible: false, events: false, status: { ...planned } },
-  { id: 'NAV2016', displayName: 'Dynamics NAV 2016', generation: 2016, classicObjectsPossible: false, events: true, status: { ...planned } },
-  { id: 'NAV2017', displayName: 'Dynamics NAV 2017', generation: 2017, classicObjectsPossible: false, events: true, status: { ...planned } },
-  { id: 'NAV2018', displayName: 'Dynamics NAV 2018', generation: 2018, classicObjectsPossible: false, events: true, status: { ...planned } },
+  { id: 'NAV2009', displayName: 'Dynamics NAV 2009', generation: 2009, classicObjectsPossible: true, events: false, objectTypes: TYPES_2009, status: { ...planned, exportStructure: 'experimental' } },
+  { id: 'NAV2009SP1', displayName: 'Dynamics NAV 2009 SP1', generation: 2009, classicObjectsPossible: true, events: false, objectTypes: TYPES_2009, status: { ...planned, exportStructure: 'experimental' } },
+  { id: 'NAV2009R2', displayName: 'Dynamics NAV 2009 R2', generation: 2009, classicObjectsPossible: true, events: false, objectTypes: TYPES_2009, status: { ...planned, exportStructure: 'experimental' } },
+  { id: 'NAV2013', displayName: 'Dynamics NAV 2013', generation: 2013, classicObjectsPossible: false, events: false, objectTypes: TYPES_2013, status: { ...planned, exportStructure: 'experimental' } },
+  { id: 'NAV2013R2', displayName: 'Dynamics NAV 2013 R2', generation: 2013, classicObjectsPossible: false, events: false, objectTypes: TYPES_2013, status: { ...planned, exportStructure: 'experimental' } },
+  { id: 'NAV2015', displayName: 'Dynamics NAV 2015', generation: 2015, classicObjectsPossible: false, events: false, objectTypes: TYPES_2013, status: { ...planned, exportStructure: 'experimental' } },
+  { id: 'NAV2016', displayName: 'Dynamics NAV 2016', generation: 2016, classicObjectsPossible: false, events: true, objectTypes: TYPES_2013, status: { ...planned, exportStructure: 'experimental' } },
+  { id: 'NAV2017', displayName: 'Dynamics NAV 2017', generation: 2017, classicObjectsPossible: false, events: true, objectTypes: TYPES_2013, status: { ...planned, exportStructure: 'experimental' } },
+  { id: 'NAV2018', displayName: 'Dynamics NAV 2018', generation: 2018, classicObjectsPossible: false, events: true, objectTypes: TYPES_2013, status: { ...planned, exportStructure: 'experimental' } },
 ];
 
 export function findProfile(id: string): TargetProfile | undefined {

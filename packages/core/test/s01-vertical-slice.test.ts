@@ -101,7 +101,8 @@ describe('S01 vertical slice', () => {
   it('reports honest coverage instead of claiming completeness', async () => {
     const a = await analyzeProject({ root: S01 });
     expect(a.coverage).toMatchObject({ filesDiscovered: 3, filesParsed: 3, objectsIndexed: 3, extractionGaps: 0, status: 'partial', profileConfirmed: true });
-    expect(a.coverage.unsupportedConstructs).toBeGreaterThan(0); // page is identity-only, option :: not yet validated
-    expect(a.diagnostics.find((d) => d.id === 'CAL9002')?.file).toBe('Pages/PAG50000.TXT');
+    expect(a.coverage.unsupportedConstructs).toBeGreaterThan(0); // page SourceExpr not bound, option :: not yet validated
+    // S03: the page has no code, so no CAL9002; its SourceExpr properties are counted instead
+    expect(a.files.find((f) => f.file.relativePath === 'Pages/PAG50000.TXT')!.parse!.unanalysedProperties).toBe(2);
   });
 });

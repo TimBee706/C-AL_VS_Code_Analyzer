@@ -1,0 +1,49 @@
+OBJECT Dataport 50000 CW Customer Import
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=CW1.00;
+  }
+  PROPERTIES
+  {
+    Import=Yes;
+    FileFormat=Variable;
+    FieldStartDelimiter=<None>;
+    FieldEndDelimiter=<None>;
+  }
+  DATAITEMS
+  {
+    { PROPERTIES
+      {
+        DataItemTable=Table50000;
+        AutoSave=Yes;
+        AutoUpdate=Yes;
+      }
+      FIELDS
+      {
+        {      ;     ;"No."                }
+        {      ;     ;Name                 }
+      }
+       }
+  }
+  REQUESTFORM
+  {
+    PROPERTIES
+    {
+      Width=9020;
+      Height=1320;
+    }
+    CONTROLS
+    {
+    }
+  }
+  CODE
+  {
+
+    BEGIN
+    END.
+  }
+}

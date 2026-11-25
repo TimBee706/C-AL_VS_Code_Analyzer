@@ -13,3 +13,6 @@
 2. Umbruchregeln für lange Schlüssel- und Property-Werte.
 3. Form-/Dataport-Abschnitte (`SECTIONS`, `REQUESTFORM`) in NAV 2009.
 4. Kennzeichen von `ExportToNewSyntax`-Dateien.
+5. Zeilenaufbau von Report-`LABELS`, Form-`MENUITEMS` und Dataport-`FIELDS` (S03 nimmt einen Aufbau an bzw. lässt `MENUITEMS` strukturell).
+6. Schreibweise von Trennzeichen-Properties in Dataports (z. B. `FieldSeparator`), die selbst `;` enthalten können.
+7. Ob NAV 2009 R2 Reports `REQUESTPAGE` und `RDLDATA` neben `SECTIONS` exportiert.

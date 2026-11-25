@@ -1,0 +1,80 @@
+OBJECT Table 50000 CW Customer
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=CW1.00;
+  }
+  PROPERTIES
+  {
+    DataCaptionFields=No.,Name;
+    LookupPageID=Page50001;
+    DrillDownPageID=Page50001;
+    OnInsert=BEGIN
+               IF "No." = '' THEN
+                 ERROR(Text000);
+               "Search Name" := UPPERCASE(Name);
+             END;
+
+    CaptionML=[DEU=CW Debitor;
+               ENU=CW Customer];
+  }
+  FIELDS
+  {
+    { 1   ;   ;No.                 ;Code20        ;CaptionML=[DEU=Nr.;
+                                                              ENU=No.];
+                                                   NotBlank=Yes }
+    { 2   ;   ;Name                ;Text50        ;OnValidate=BEGIN
+                                                                IF ("Search Name" = UPPERCASE(xRec.Name)) OR ("Search Name" = '') THEN
+                                                                  "Search Name" := UPPERCASE(Name);
+                                                              END;
+
+                                                   CaptionML=[DEU=Name;
+                                                              ENU=Name] }
+    { 3   ;   ;Search Name         ;Code50        ;CaptionML=[DEU=Suchbegriff;
+                                                              ENU=Search Name] }
+    { 4   ;   ;Stra·e              ;Text50        ;CaptionML=[DEU=Stra·e;
+                                                              ENU=Street] }
+    { 5   ;   ;Blocked             ;Option        ;CaptionML=[DEU=Gesperrt;
+                                                              ENU=Blocked];
+                                                   OptionCaptionML=[DEU=" ,Lieferung,Rechnung,Alle";
+                                                                    ENU=" ,Ship,Invoice,All"];
+                                                   OptionString=[ ,Ship,Invoice,All] }
+    { 6   ;   ;Balance (LCY)       ;Decimal       ;CaptionML=[DEU=Saldo (MW);
+                                                              ENU=Balance (LCY)];
+                                                   AutoFormatType=1 }
+  }
+  KEYS
+  {
+    {    ;No.                                     ;Clustered=Yes }
+    {    ;Search Name                              }
+  }
+  FIELDGROUPS
+  {
+  }
+  CODE
+  {
+    VAR
+      Text000@1000 : TextConst 'DEU=Bitte geben Sie eine Nummer fÅr den Debitor an.;ENU=Please enter a customer number.';
+
+    PROCEDURE IsBlocked@1() : Boolean;
+    BEGIN
+      EXIT(Blocked <> Blocked::" ");
+    END;
+
+    LOCAL PROCEDURE CheckName@2();
+    BEGIN
+      TESTFIELD(Name);
+      IF Stra·e = '' THEN
+        EXIT;
+    END;
+
+    BEGIN
+    {
+      Synthetische Testtabelle fÅr C/AL Workbench (siehe fixtures/synthetic/PROVENANCE.md).
+    }
+    END.
+  }
+}

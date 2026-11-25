@@ -18,7 +18,7 @@ import { TOOL_VERSION } from '../version';
 import { PLATFORM_MODEL_VERSION } from '../platform-model/builtins';
 import type { ObjectSymbol } from './model';
 
-export const PACKAGE_SCHEMA_VERSION = 1;
+export const PACKAGE_SCHEMA_VERSION = 2; // 2: object elements (S03)
 export const MARKER_FILE = '.cal-workbench';
 
 export type PackageStatus = 'complete' | 'partial' | 'failed' | 'stale';

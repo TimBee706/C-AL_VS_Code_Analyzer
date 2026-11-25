@@ -19,7 +19,7 @@ describe('symbol packages (PKG-001..PKG-012)', () => {
     const { written } = await createSymbolPackages(root);
     const dir = path.join(root, '.calpackages');
     const m = readManifest(dir)!;
-    expect(m).toMatchObject({ schemaVersion: 1, targetProfile: 'NAV2018', status: 'complete', objectCount: 3 });
+    expect(m).toMatchObject({ schemaVersion: 2, targetProfile: 'NAV2018', status: 'complete', objectCount: 3 });
     expect(m.sources.map((s) => s.path)).toEqual(['Codeunits/COD50000.TXT', 'Pages/PAG50000.TXT', 'Tables/TAB50000.TXT']);
     expect(m.sources[2].objects).toEqual(['Table:50000']);
     expect(m.sources[2].sha256).toMatch(/^[0-9a-f]{64}$/);

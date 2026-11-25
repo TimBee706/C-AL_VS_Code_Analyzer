@@ -1,0 +1,35 @@
+OBJECT Query 50000 CW Customer Balances
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=CW1.00;
+  }
+  PROPERTIES
+  {
+    OrderBy=Balance_LCY=Descending;
+  }
+  ELEMENTS
+  {
+    { 1   ;    ;DataItem;                    ;
+               DataItemTable=Table50000 }
+
+    { 2   ;1   ;Column  ;No                  ;
+               DataSource=No. }
+
+    { 3   ;1   ;Column  ;Balance_LCY         ;
+               DataSource=Balance (LCY) }
+
+    { 4   ;1   ;Filter  ;Blocked             ;
+               DataSource=Blocked }
+
+  }
+  CODE
+  {
+
+    BEGIN
+    END.
+  }
+}
