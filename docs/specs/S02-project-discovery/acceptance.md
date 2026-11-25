@@ -17,5 +17,5 @@ Testlauf: 25.11.2026, Linux-Container, Node 22 → **73/73 Tests bestanden** (`n
 | `calconfig.json` entfernt → Diagnosen gelöscht | erfüllt | `lsp-multiroot.test.ts` |
 | Kodierungshinweis/Speicherwarnung in echter VS-Code-Instanz | **ausstehend (CI)** | – |
 
-Einschränkung: VS Code kann das Speichern nicht verhindern; WS-008 warnt nur.
+Einschränkung: VS Code kann das Speichern nicht verhindern; WS-010 warnt nur.
 Kompatibilitätsstatus: unverändert `planned` (nur synthetische Fixtures).
