@@ -9,7 +9,7 @@ Status: implementiert; **1.0 nicht freigegeben** (Preview 0.1.0, siehe [Releaseg
 | Fuzztests (§9.1) | 360 deterministische Mutationen über alle Objektarten durch die volle Analyse; pathologische Tiefe/Länge; 500 zufällige Konfigurationen. |
 | Lasttests (§9.3) | `scripts/bench-load.mjs`: Kaltbuild mit 2 009 und 10 009 synthetischen Dateien, Zeit und Spitzenspeicher. |
 | E2E | Suite seit S09 erweitert; **nicht ausgeführt** (Download im Container blockiert, CI blockiert). |
-| Lizenz/Attribution | Lizenzprüfung aller gebündelten Pakete gegen eine Erlaubnisliste, `THIRD-PARTY-NOTICES.md` (Repo und VSIX); Projektlizenz ist Timos Entscheidung (offen). |
+| Lizenz/Attribution | Lizenzprüfung aller gebündelten Pakete gegen eine Erlaubnisliste, `THIRD-PARTY-NOTICES.md` (Repo und VSIX); Projektlizenz MIT (Entscheidung Timo, 25.11.2026); `release.mjs --check` prüft gleiche Lizenz in allen Paketen. |
 | Versionierte Artefakte | `scripts/release.mjs`: Einzeldatei-CLI, VSIX, Notices, `SHA256SUMS`, `release.json`; Versionsgleichheit geprüft. |
 | Deinstallation | [uninstall.md](../../uninstall.md); Test gegen globalen Zustand und Schreiben außerhalb des Projekts. |
 

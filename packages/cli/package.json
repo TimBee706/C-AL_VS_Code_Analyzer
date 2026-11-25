@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "calcheck — headless C/AL Workbench CLI (no VS Code, no NAV database required).",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "bin": { "calcheck": "dist/main.js" },
   "main": "dist/main.js",
   "files": ["dist"],

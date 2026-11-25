@@ -20,13 +20,12 @@ unten benannt; bis sie erfüllt sind, bleibt der Status „Preview“ in README,
 | 13 | Onboarding ohne JSON, Projektübersicht, Einstellungen auffindbar | erfüllt (Logik), Sichtprüfung offen | S09 |
 | 14 | Keine ungefragten Quellen-, Task-, Encodingänderungen | erfüllt | Vorschau/Zustimmung (S02, S09), Tests für tasks.json; Quellen werden nie geschrieben |
 | 15 | Keine Compiler-Äquivalenz oder ausführbaren Artefakte behauptet | erfüllt | README-Produktgrenze, `verification: local-static-analysis` im Bericht |
-| 16 | Tests, Benchmarks, Matrix, Lizenzprüfung | teilweise | 189 Tests, Benchmarks synthetisch ([benchmarks](../benchmarks/)), Matrix aktuell, Abhängigkeitslizenzen geprüft ([Notices](../../THIRD-PARTY-NOTICES.md)); **Projektlizenz noch nicht entschieden**, kein repräsentativer Workspace gemessen |
+| 16 | Tests, Benchmarks, Matrix, Lizenzprüfung | teilweise | 189 Tests, Benchmarks synthetisch ([benchmarks](../benchmarks/)), Matrix aktuell, Abhängigkeitslizenzen geprüft ([Notices](../../THIRD-PARTY-NOTICES.md)); Projektlizenz MIT ([LICENSE](../../LICENSE), Entscheidung Timo 25.11.2026); kein repräsentativer Workspace gemessen |
 
 ## Offene Blocker für 1.0
 1. **Echte Exportfixtures** je Profil (rechtmäßig, anonymisiert, mit Provenienz).
 2. **VS-Code-E2E** in CI oder auf einem Entwicklerrechner ausführen (Einrichtung → Pakete → Fehler → Problems → Definition → Korrektur → Build; Übersicht in Light/Dark/High-Contrast).
-3. **Projektlizenz** festlegen (`LICENSE`, `license` in allen package.json).
-4. **Repräsentativer Workspace** für Kaltbuild-Zeit und Speicherbudget (§9.3).
+3. **Repräsentativer Workspace** für Kaltbuild-Zeit und Speicherbudget (§9.3).
 
 ## Releaseartefakte erzeugen
 ```bash

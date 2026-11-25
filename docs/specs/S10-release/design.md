@@ -17,7 +17,7 @@ die Mehrdeutigkeit und die IDs (`IndexStore.namesakes`).
 esbuild bündelt Extension, Server und CLI mit Metafile; daraus ergibt sich die exakte Liste der
 ausgelieferten npm-Pakete für die Lizenzprüfung. Erlaubt: MIT, ISC, BSD-2/3, Apache-2.0, 0BSD,
 BlueOak-1.0.0 (minimatch über vscode-languageclient). VSIX über `@vscode/vsce` 4.1.0 (gepinnt,
-nur Dev-Abhängigkeit); ohne `LICENSE` mit `--skip-license` und `release.json` vermerkt „undecided“.
+nur Dev-Abhängigkeit); die MIT-`LICENSE` liegt im Repository und als Kopie in `packages/vscode` (für die VSIX).
 
 ## Trade-offs
 - Prüfsummen statt Signatur: Signieren braucht einen Schlüssel/Publisher und ist Teil der Veröffentlichung.

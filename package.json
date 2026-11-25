@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "description": "C/AL Workbench: database-free static analysis and language services for C/AL text exports (Dynamics NAV RTC generation).",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "workspaces": [
     "packages/core",
     "packages/cli",

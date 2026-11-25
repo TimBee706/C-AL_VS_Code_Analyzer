@@ -96,6 +96,9 @@ function versionProblems() {
   for (const p of ['packages/core', 'packages/cli', 'packages/language-server', 'packages/vscode']) if (pkg(p).version !== version) problems.push(`${p} has version ${pkg(p).version}, expected ${version}`);
   const tool = /TOOL_VERSION = '([^']+)'/.exec(readFileSync(path.join(REPO, 'packages/core/src/version.ts'), 'utf8'))?.[1];
   if (tool !== version) problems.push(`TOOL_VERSION is ${tool}, expected ${version}`);
+  const lic = pkg('.').license;
+  for (const p of ['packages/core', 'packages/cli', 'packages/language-server', 'packages/vscode']) if (pkg(p).license !== lic) problems.push(`${p} has license ${pkg(p).license}, expected ${lic}`);
+  if (lic !== 'UNLICENSED' && readFileSync(path.join(REPO, 'LICENSE'), 'utf8') !== readFileSync(path.join(VSCODE, 'LICENSE'), 'utf8')) problems.push('packages/vscode/LICENSE differs from LICENSE');
   return problems;
 }
 
@@ -143,6 +146,7 @@ writeFileSync(path.join(out, NOTICES), n.text);
 
 // 2. VSIX from the regular extension build (dist/ of packages/vscode)
 const license = existsSync(path.join(REPO, 'LICENSE'));
+if (license && (!existsSync(path.join(VSCODE, 'LICENSE')) || readFileSync(path.join(VSCODE, 'LICENSE'), 'utf8') !== readFileSync(path.join(REPO, 'LICENSE'), 'utf8'))) fail(['packages/vscode/LICENSE must be a copy of LICENSE']);
 const vsixFile = path.join(out, `cal-workbench-${version}.vsix`);
 const vsce = spawnSync(process.execPath, [path.join(path.dirname(createRequire(path.join(VSCODE, 'package.json')).resolve('@vscode/vsce/package.json')), 'vsce'), 'package', '--no-dependencies', '--allow-missing-repository', ...(license ? [] : ['--skip-license']), '--out', vsixFile], { cwd: VSCODE, encoding: 'utf8' });
 if (vsce.status !== 0) fail([`vsce failed: ${vsce.stderr || vsce.stdout}`]);
@@ -155,7 +159,7 @@ const manifest = {
   version,
   status: 'preview',
   createdAt: new Date().toISOString(),
-  license: license ? readFileSync(path.join(REPO, 'LICENSE'), 'utf8').split('\n')[0].trim() : 'undecided (release gate open)',
+  license: license ? pkg('.').license : 'undecided (release gate open)',
   node: '>=22.12',
   vscode: pkg('packages/vscode').engines.vscode,
   files: files.map((f) => ({ name: f, bytes: statSync(path.join(out, f)).size, sha256: sha256(path.join(out, f)) })),

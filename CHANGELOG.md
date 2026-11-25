@@ -17,4 +17,4 @@ Erste Vorschau von C/AL Workbench: datenbanklose statische Analyse für C/AL-Tex
 - S09: Projektübersicht, Projektbefehle, Standard-Buildtask, Statusleiste, vollständige deutsche Oberfläche.
 - S10: Fuzz- und Lasttests (behoben: Stapelüberlauf bei sehr tiefen/langen Ausdrücken; mehrdeutige
   Objektnamen werden als mehrdeutig statt „fehlt“ gemeldet), Lizenzprüfung der Abhängigkeiten,
-  versionierte Artefakte mit Prüfsummen, Deinstallationsanleitung.
+  versionierte Artefakte mit Prüfsummen, Deinstallationsanleitung, MIT-Lizenz.

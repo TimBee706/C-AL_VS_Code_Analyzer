@@ -6,5 +6,5 @@
 - [x] Lizenzprüfung und `THIRD-PARTY-NOTICES.md`
 - [x] `scripts/release.mjs`: CLI-Einzeldatei, VSIX, Prüfsummen, Manifest
 - [x] Kompatibilitätsmatrix, Releasegates, Deinstallation, Changelog
-- [ ] Projektlizenz (Entscheidung Timo)
+- [x] Projektlizenz MIT (Entscheidung Timo)
 - [ ] E2E ausführen, echte Exportfixtures, repräsentativer Workspace
