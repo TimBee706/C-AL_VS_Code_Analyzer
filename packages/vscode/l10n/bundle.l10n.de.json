@@ -43,5 +43,10 @@
   "no changes needed": "keine Änderungen nötig",
   "partial — see output for analysis limits": "teilweise — Analysegrenzen siehe Ausgabe",
   "{0} C/AL file(s) have unsaved changes. Symbol packages are built from the files on disk.": "{0} C/AL-Datei(en) haben ungespeicherte Änderungen. Symbolpakete werden aus den Dateien auf dem Datenträger erstellt.",
-  "{0} objects · generation {1} · created {2}": "{0} Objekte · Generation {1} · erstellt {2}"
+  "{0} objects · generation {1} · created {2}": "{0} Objekte · Generation {1} · erstellt {2}",
+  "Use CP850 for this folder": "CP850 für diesen Ordner verwenden",
+  "C/AL exports are CP850, but this folder opens files as \"{0}\". Umlauts may be shown and saved incorrectly.": "C/AL-Exporte sind CP850, dieser Ordner öffnet Dateien aber als \"{0}\". Umlaute können falsch angezeigt und gespeichert werden.",
+  "CP850 set for {0}. Close and reopen open export files to reload them.": "CP850 für {0} eingestellt. Geöffnete Exportdateien bitte schließen und erneut öffnen.",
+  "Show first occurrence": "Erste Stelle anzeigen",
+  "{0} character(s) in {1} cannot be stored as CP850 and are replaced when saving: {2}": "{0} Zeichen in {1} können nicht als CP850 gespeichert werden und werden beim Speichern ersetzt: {2}"
 }

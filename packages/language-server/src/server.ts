@@ -2,7 +2,7 @@ import {
   createConnection,
   Diagnostic,
   DiagnosticSeverity,
-  DidChangeConfigurationNotification,
+  DidChangeWatchedFilesParams,
   Hover,
   InitializeParams,
   InitializeResult,
@@ -14,9 +14,12 @@ import {
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { URI } from 'vscode-uri';
+import { existsSync } from 'node:fs';
+import * as path from 'node:path';
 import {
   analyzeProject,
   CalDiagnostic,
+  CONFIG_FILE,
   describeTarget,
   FileAnalysis,
   loadConfig,
@@ -30,18 +33,9 @@ import {
 const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
 
-let root: string | undefined;
 let debounceMs = 300;
-let current: ProjectAnalysis | undefined;
-/** Text of each overlay as analysed in `current`, keyed by path key. */
-let analysedOverlayText = new Map<string, string>();
-let filesByKey = new Map<string, FileAnalysis>();
-let published = new Set<string>();
-let generation = 0;
-let timer: NodeJS.Timeout | undefined;
-let running: Promise<void> | undefined;
-let rerunRequested = false;
-let abort: AbortController | undefined;
+/** Workspace folders as file system paths (multi-root, WS-011). */
+let workspaceFolders: string[] = [];
 
 const log = (m: string) => connection.console.log(`[C/AL] ${m}`);
 
@@ -53,6 +47,11 @@ function uriFor(absolutePath: string): string {
 function keyOfUri(uri: string): string | undefined {
   const u = URI.parse(uri);
   return u.scheme === 'file' ? pathKey(u.fsPath) : undefined;
+}
+
+function isInside(root: string, file: string): boolean {
+  const rel = path.relative(root, file);
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 function toLspSeverity(s: CalDiagnostic['severity']): DiagnosticSeverity | undefined {
@@ -82,97 +81,181 @@ function toLspDiagnostic(d: CalDiagnostic): Diagnostic | undefined {
   };
 }
 
-function overlays(): Map<string, { text: string; uri: string }> {
-  const m = new Map<string, { text: string; uri: string }>();
-  for (const doc of documents.all()) {
-    const k = keyOfUri(doc.uri);
-    if (k) m.set(k, { text: doc.getText(), uri: doc.uri });
+/**
+ * One isolated project context per workspace folder with a calconfig.json (WS-011): own index,
+ * own diagnostics, own analysis generation. Equal object IDs in different projects never mix.
+ */
+class Project {
+  current?: ProjectAnalysis;
+  private analysedOverlayText = new Map<string, string>();
+  private filesByKey = new Map<string, FileAnalysis>();
+  private published = new Set<string>();
+  private generation = 0;
+  private timer?: NodeJS.Timeout;
+  private running?: Promise<void>;
+  private rerunRequested = false;
+  private abort?: AbortController;
+
+  constructor(readonly root: string) {}
+
+  owns(fsPath: string): boolean {
+    return fsPath === this.root || isInside(this.root, fsPath);
   }
-  return m;
+
+  private overlays(): Map<string, { text: string; uri: string }> {
+    const m = new Map<string, { text: string; uri: string }>();
+    for (const doc of documents.all()) {
+      const u = URI.parse(doc.uri);
+      if (u.scheme !== 'file' || projectFor(u.fsPath) !== this) continue;
+      m.set(pathKey(u.fsPath), { text: doc.getText(), uri: doc.uri });
+    }
+    return m;
+  }
+
+  private async analyseNow(): Promise<void> {
+    const myGeneration = ++this.generation;
+    this.abort?.abort();
+    const controller = new AbortController();
+    this.abort = controller;
+    const ov = this.overlays();
+    const started = Date.now();
+    let analysis: ProjectAnalysis;
+    try {
+      analysis = await analyzeProject({ root: this.root, loaded: loadConfig(this.root), overlays: ov, signal: controller.signal, uriFor });
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      log(`analysis of ${this.root} failed: ${(e as Error).stack ?? e}`);
+      return;
+    }
+    // Never let an older run overwrite a newer one (UX-003).
+    if (myGeneration !== this.generation) return;
+    this.current = analysis;
+    this.analysedOverlayText = new Map([...ov].map(([k, v]) => [k, v.text]));
+    this.filesByKey = new Map(analysis.files.filter((f) => f.file.path).map((f) => [pathKey(f.file.path!), f]));
+    this.publish(analysis);
+    log(
+      `${this.root}: ${analysis.coverage.filesDiscovered} files, ${analysis.coverage.objectsIndexed} objects in ${Date.now() - started} ms (snapshot ${analysis.snapshotId}, coverage ${analysis.coverage.status})`,
+    );
+  }
+
+  private publish(analysis: ProjectAnalysis): void {
+    const byUri = new Map<string, Diagnostic[]>();
+    for (const f of analysis.files) byUri.set(f.file.uri, []);
+    for (const d of analysis.diagnostics) {
+      const ld = toLspDiagnostic(d);
+      if (!ld) continue;
+      if (!byUri.has(d.uri)) byUri.set(d.uri, []);
+      byUri.get(d.uri)!.push(ld);
+    }
+    for (const [uri, diagnostics] of byUri) connection.sendDiagnostics({ uri, diagnostics });
+    // deleted, renamed or newly excluded files: clear stale diagnostics (WS-012)
+    for (const uri of this.published) if (!byUri.has(uri)) connection.sendDiagnostics({ uri, diagnostics: [] });
+    this.published = new Set(byUri.keys());
+  }
+
+  clear(): void {
+    this.dispose();
+    for (const uri of this.published) connection.sendDiagnostics({ uri, diagnostics: [] });
+    this.published.clear();
+  }
+
+  dispose(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    this.abort?.abort();
+    this.generation++;
+  }
+
+  run(): Promise<void> {
+    if (this.running) {
+      this.rerunRequested = true;
+      return this.running;
+    }
+    this.running = (async () => {
+      do {
+        this.rerunRequested = false;
+        await this.analyseNow();
+      } while (this.rerunRequested);
+    })().finally(() => {
+      this.running = undefined;
+    });
+    return this.running;
+  }
+
+  schedule(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.run();
+    }, debounceMs);
+  }
+
+  private isFresh(): boolean {
+    if (!this.current || this.timer || this.running) return false;
+    for (const doc of documents.all()) {
+      const k = keyOfUri(doc.uri);
+      if (k && this.filesByKey.has(k) && this.analysedOverlayText.get(k) !== doc.getText()) return false;
+    }
+    return true;
+  }
+
+  /** Make sure language features answer from the latest text (no stale offsets). */
+  async ensureFresh(): Promise<void> {
+    if (this.isFresh()) return;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    await this.run();
+    if (!this.isFresh()) await this.run();
+  }
+
+  fileFor(uri: string): FileAnalysis | undefined {
+    const k = keyOfUri(uri);
+    return k ? this.filesByKey.get(k) : undefined;
+  }
 }
 
-async function analyseNow(): Promise<void> {
-  if (!root) return;
-  const myGeneration = ++generation;
-  abort?.abort();
-  const controller = new AbortController();
-  abort = controller;
-  const ov = overlays();
-  const started = Date.now();
-  let analysis: ProjectAnalysis;
-  try {
-    analysis = await analyzeProject({ root, loaded: loadConfig(root), overlays: ov, signal: controller.signal, uriFor });
-  } catch (e) {
-    if (controller.signal.aborted) return;
-    log(`analysis failed: ${(e as Error).stack ?? e}`);
-    return;
-  }
-  // Never let an older run overwrite a newer one (UX-003, S08 acceptance).
-  if (myGeneration !== generation) return;
-  current = analysis;
-  analysedOverlayText = new Map([...ov].map(([k, v]) => [k, v.text]));
-  filesByKey = new Map(analysis.files.filter((f) => f.file.path).map((f) => [pathKey(f.file.path!), f]));
+const projects = new Map<string, Project>();
 
-  const byUri = new Map<string, Diagnostic[]>();
-  for (const f of analysis.files) byUri.set(f.file.uri, []);
-  for (const d of analysis.diagnostics) {
-    const ld = toLspDiagnostic(d);
-    if (ld) (byUri.get(d.uri) ?? byUri.set(d.uri, []).get(d.uri)!).push(ld);
-  }
-  for (const [uri, diagnostics] of byUri) connection.sendDiagnostics({ uri, diagnostics });
-  for (const uri of published) if (!byUri.has(uri)) connection.sendDiagnostics({ uri, diagnostics: [] });
-  published = new Set(byUri.keys());
-  log(`analysed ${analysis.coverage.filesDiscovered} files, ${analysis.coverage.objectsIndexed} objects in ${Date.now() - started} ms (snapshot ${analysis.snapshotId}, coverage ${analysis.coverage.status})`);
+/** Innermost project containing the path. */
+function projectFor(fsPath: string): Project | undefined {
+  let best: Project | undefined;
+  for (const p of projects.values()) if (p.owns(fsPath) && (!best || p.root.length > best.root.length)) best = p;
+  return best;
 }
 
-function runAnalysis(): Promise<void> {
-  if (running) {
-    rerunRequested = true;
-    return running;
-  }
-  running = (async () => {
-    do {
-      rerunRequested = false;
-      await analyseNow();
-    } while (rerunRequested);
-  })().finally(() => {
-    running = undefined;
-  });
-  return running;
+function projectForUri(uri: string): Project | undefined {
+  const u = URI.parse(uri);
+  return u.scheme === 'file' ? projectFor(u.fsPath) : undefined;
 }
 
-function schedule(): void {
-  if (timer) clearTimeout(timer);
-  timer = setTimeout(() => {
-    timer = undefined;
-    void runAnalysis();
-  }, debounceMs);
-}
-
-function isFresh(): boolean {
-  if (!current || timer || running) return false;
-  for (const doc of documents.all()) {
-    const k = keyOfUri(doc.uri);
-    if (k && filesByKey.has(k) && analysedOverlayText.get(k) !== doc.getText()) return false;
+/** Recompute the set of projects from workspace folders that contain calconfig.json. */
+function refreshProjects(): void {
+  const wanted = new Set(workspaceFolders.filter((f) => existsSync(path.join(f, CONFIG_FILE))).map((f) => pathKey(f)));
+  for (const [key, p] of projects) {
+    if (!wanted.has(key)) {
+      p.clear();
+      projects.delete(key);
+      log(`project removed: ${p.root}`);
+    }
   }
-  return true;
-}
-
-/** Make sure language features answer from the latest text (no stale offsets). */
-async function ensureFresh(): Promise<void> {
-  if (isFresh()) return;
-  if (timer) {
-    clearTimeout(timer);
-    timer = undefined;
+  for (const f of workspaceFolders) {
+    const key = pathKey(f);
+    if (wanted.has(key) && !projects.has(key)) {
+      const p = new Project(f);
+      projects.set(key, p);
+      log(`project added: ${f}`);
+      void p.run();
+    }
   }
-  await runAnalysis();
-  if (!isFresh()) await runAnalysis();
 }
 
 async function referenceAt(uri: string, position: { line: number; character: number }): Promise<{ ref: Reference; file: FileAnalysis } | undefined> {
-  await ensureFresh();
-  const k = keyOfUri(uri);
-  const file = k ? filesByKey.get(k) : undefined;
+  const project = projectForUri(uri);
+  if (!project) return undefined;
+  await project.ensureFresh();
+  const file = project.fileFor(uri);
   if (!file?.bind) return undefined;
   let offset: number;
   try {
@@ -185,34 +268,51 @@ async function referenceAt(uri: string, position: { line: number; character: num
 }
 
 connection.onInitialize((params: InitializeParams): InitializeResult => {
-  const folder = params.workspaceFolders?.[0]?.uri ?? params.rootUri ?? undefined;
-  if (folder) root = URI.parse(folder).fsPath;
+  const folders = params.workspaceFolders?.map((f) => f.uri) ?? (params.rootUri ? [params.rootUri] : []);
+  workspaceFolders = folders.map((u) => URI.parse(u)).filter((u) => u.scheme === 'file').map((u) => u.fsPath);
   const init = params.initializationOptions as { debounceMs?: number } | undefined;
   if (typeof init?.debounceMs === 'number' && init.debounceMs >= 0) debounceMs = init.debounceMs;
+  const supportsFolders = !!params.capabilities.workspace?.workspaceFolders;
   return {
     capabilities: {
       textDocumentSync: TextDocumentSyncKind.Incremental,
       definitionProvider: true,
       hoverProvider: true,
+      workspace: supportsFolders ? { workspaceFolders: { supported: true, changeNotifications: true } } : undefined,
     },
     serverInfo: { name: 'C/AL Workbench Language Server', version: TOOL_VERSION },
   };
 });
 
 connection.onInitialized(() => {
-  void connection.client.register(DidChangeConfigurationNotification.type, undefined).catch(() => undefined);
-  log(`root ${root ?? '(none)'}; debounce ${debounceMs} ms`);
-  void runAnalysis();
+  log(`workspace folders: ${workspaceFolders.join(', ') || '(none)'}; debounce ${debounceMs} ms`);
+  refreshProjects();
+  connection.workspace?.onDidChangeWorkspaceFolders?.((e) => {
+    const removed = new Set(e.removed.map((f) => pathKey(URI.parse(f.uri).fsPath)));
+    workspaceFolders = workspaceFolders.filter((f) => !removed.has(pathKey(f)));
+    for (const f of e.added) workspaceFolders.push(URI.parse(f.uri).fsPath);
+    refreshProjects();
+  });
 });
 
 connection.onRequest('calWorkbench/reanalyze', async () => {
-  await runAnalysis();
-  return current ? { snapshotId: current.snapshotId, coverage: current.coverage } : null;
+  await Promise.all([...projects.values()].map((p) => p.run()));
+  return [...projects.values()].map((p) => ({ root: p.root, snapshotId: p.current?.snapshotId, coverage: p.current?.coverage }));
 });
 
-documents.onDidChangeContent(() => schedule());
-documents.onDidClose(() => schedule());
-connection.onDidChangeWatchedFiles(() => schedule());
+documents.onDidChangeContent((e) => projectForUri(e.document.uri)?.schedule());
+documents.onDidClose((e) => projectForUri(e.document.uri)?.schedule());
+
+connection.onDidChangeWatchedFiles((params: DidChangeWatchedFilesParams) => {
+  // calconfig.json created/deleted: the set of projects may change
+  if (params.changes.some((c) => URI.parse(c.uri).path.toLowerCase().endsWith(`/${CONFIG_FILE}`))) refreshProjects();
+  const touched = new Set<Project>();
+  for (const c of params.changes) {
+    const p = projectForUri(c.uri);
+    if (p) touched.add(p);
+  }
+  for (const p of touched) p.schedule();
+});
 
 connection.onDefinition(async (params): Promise<Location | null> => {
   const hit = await referenceAt(params.textDocument.uri, params.position);

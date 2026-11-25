@@ -45,6 +45,10 @@ export interface LoadedConfig {
   profileConfirmed: boolean;
   /** Hash of the effective configuration (PKG-003/PKG-007). */
   hash: string;
+  /** Raw text of calconfig.json, used to place configuration diagnostics. */
+  rawText?: string;
+  /** Offset of a JSON syntax error, if the file could not be parsed. */
+  syntaxErrorOffset?: number;
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -172,8 +176,15 @@ export function loadConfig(root: string): LoadedConfig {
     return { config, problems: [], profileConfirmed: false, hash: sha256(JSON.stringify(config)) };
   }
   let raw: unknown;
+  let rawText: string;
   try {
-    raw = JSON.parse(readFileSync(configPath, 'utf8'));
+    rawText = readFileSync(configPath, 'utf8');
+  } catch (e) {
+    const config = defaultConfig();
+    return { config, configPath, problems: [{ path: '', message: `calconfig.json could not be read: ${(e as Error).message}` }], profileConfirmed: false, hash: sha256(JSON.stringify(config)) };
+  }
+  try {
+    raw = JSON.parse(rawText.replace(/^\uFEFF/, ''));
   } catch (e) {
     const config = defaultConfig();
     return {
@@ -182,8 +193,41 @@ export function loadConfig(root: string): LoadedConfig {
       problems: [{ path: '', message: `calconfig.json is not valid JSON: ${(e as Error).message}` }],
       profileConfirmed: false,
       hash: sha256(JSON.stringify(config)),
+      rawText,
+      syntaxErrorOffset: jsonErrorOffset(rawText, (e as Error).message),
     };
   }
   const { config, problems } = validateConfig(raw);
-  return { config, configPath, problems, profileConfirmed: config.target.version !== null, hash: sha256(JSON.stringify(config)) };
+  return { config, configPath, problems, profileConfirmed: config.target.version !== null, hash: sha256(JSON.stringify(config)), rawText };
+}
+
+/** Offset from a V8 JSON.parse message ("at position N" or "line L column C"). */
+function jsonErrorOffset(text: string, message: string): number | undefined {
+  const pos = /position (\d+)/.exec(message);
+  if (pos) return Math.min(Number(pos[1]), text.length);
+  const lc = /line (\d+) column (\d+)/.exec(message);
+  if (lc) {
+    const lines = text.split(/\r\n|\n|\r/);
+    let offset = 0;
+    const line = Math.min(Number(lc[1]) - 1, lines.length - 1);
+    for (let i = 0; i < line; i++) offset += lines[i].length + (text[offset + lines[i].length] === '\r' && text[offset + lines[i].length + 1] === '\n' ? 2 : 1);
+    return Math.min(offset + Number(lc[2]) - 1, text.length);
+  }
+  return undefined;
+}
+
+/**
+ * Best-effort source span of a configuration problem: the last key of its path, searched after
+ * the preceding keys. Falls back to the start of the file.
+ */
+export function locateConfigProblem(text: string, problemPath: string): { start: number; end: number } {
+  let from = 0;
+  let found: { start: number; end: number } | undefined;
+  for (const key of problemPath.split('.').filter(Boolean)) {
+    const idx = text.indexOf(`"${key}"`, from);
+    if (idx < 0) break;
+    found = { start: idx, end: idx + key.length + 2 };
+    from = found.end;
+  }
+  return found ?? { start: 0, end: 0 };
 }

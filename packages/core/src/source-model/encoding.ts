@@ -63,3 +63,34 @@ export function findUnencodable(text: string, _encoding: SourceEncoding = 'cp850
   }
   return result;
 }
+
+/**
+ * Heuristic (WS-007): bytes above 0x7F that all form well-formed UTF-8 multi-byte sequences
+ * suggest a UTF-8 file. CP850 cannot be told apart from other single-byte code pages reliably,
+ * so this only ever produces a heuristic warning and never changes how the file is decoded.
+ * Returns the byte offset of the first UTF-8 sequence, or undefined.
+ */
+export function detectUtf8Suspicion(bytes: Uint8Array): { offset: number; sequences: number } | undefined {
+  let first = -1;
+  let sequences = 0;
+  let i = 0;
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return { offset: 0, sequences: 1 }; // UTF-8 BOM
+  while (i < bytes.length) {
+    const b = bytes[i];
+    if (b < 0x80) {
+      i++;
+      continue;
+    }
+    let len = 0;
+    if (b >= 0xc2 && b <= 0xdf) len = 2;
+    else if (b >= 0xe0 && b <= 0xef) len = 3;
+    else if (b >= 0xf0 && b <= 0xf4) len = 4;
+    else return undefined; // not a UTF-8 lead byte: consistent with a single-byte code page
+    if (i + len > bytes.length) return undefined;
+    for (let k = 1; k < len; k++) if ((bytes[i + k] & 0xc0) !== 0x80) return undefined;
+    if (first < 0) first = i;
+    sequences++;
+    i += len;
+  }
+  return sequences > 0 ? { offset: first, sequences } : undefined;
+}

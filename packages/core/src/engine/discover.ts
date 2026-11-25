@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import picomatch from 'picomatch';
 import type { CalConfig } from './config';
@@ -15,7 +15,7 @@ export const MAX_FILES = 200_000;
  * Recursive discovery with include/exclude globs (WS-001). Folder names carry no identity.
  * Symbolic links are not followed, which rules out link loops and escapes (WS-005).
  */
-export function discoverSources(root: string, config: CalConfig): { files: DiscoveredFile[]; skippedLinks: string[]; truncated: boolean } {
+export function discoverSources(root: string, config: CalConfig): { files: DiscoveredFile[]; skippedLinks: string[]; nestedProjects: string[]; truncated: boolean } {
   const opts = { dot: true, nocase: true };
   const include = picomatch(config.sources.include, opts);
   const alwaysExcluded = [
@@ -28,6 +28,7 @@ export function discoverSources(root: string, config: CalConfig): { files: Disco
   const excludeDir = (rel: string) => exclude(`${rel}/`) || exclude(`${rel}/x`);
   const files: DiscoveredFile[] = [];
   const skippedLinks: string[] = [];
+  const nestedProjects: string[] = [];
   let truncated = false;
 
   const walk = (dir: string, rel: string) => {
@@ -48,6 +49,11 @@ export function discoverSources(root: string, config: CalConfig): { files: Disco
       }
       if (e.isDirectory()) {
         if (excludeDir(childRel)) continue;
+        // A nested folder with its own calconfig.json is a separate project (WS-011): never mix it in.
+        if (existsSync(path.join(abs, 'calconfig.json'))) {
+          nestedProjects.push(childRel);
+          continue;
+        }
         walk(abs, childRel);
       } else if (e.isFile()) {
         if (include(childRel) && !exclude(childRel)) {
@@ -61,5 +67,5 @@ export function discoverSources(root: string, config: CalConfig): { files: Disco
     }
   };
   walk(root, '');
-  return { files, skippedLinks, truncated };
+  return { files, skippedLinks, nestedProjects, truncated };
 }
