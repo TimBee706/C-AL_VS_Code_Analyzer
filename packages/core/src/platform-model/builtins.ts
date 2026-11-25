@@ -5,7 +5,7 @@
  * names are therefore reported as coverage, not as errors, until the model reaches `tested`.
  */
 
-export const PLATFORM_MODEL_VERSION = 'baseline-0.2';
+export const PLATFORM_MODEL_VERSION = 'baseline-0.3';
 
 /** Record data type methods (union over NAV 2009–2018). */
 export const RECORD_METHODS = new Set([
@@ -82,3 +82,55 @@ export const OBJECT_NAMESPACES = new Map<string, 'Table' | 'Codeunit' | 'Page' |
   ['FORM', 'Form'],
   ['DATAPORT', 'Dataport'],
 ]);
+
+/**
+ * Argument count [min, max] of well-documented record methods (S05, LNG-008/LNG-009). Methods not
+ * listed are not arity-checked. `Infinity` = variadic.
+ */
+export const RECORD_METHOD_ARITY: ReadonlyMap<string, readonly [number, number]> = new Map<string, readonly [number, number]>([
+  ['SETRANGE', [1, 3]],
+  ['SETFILTER', [2, 12]],
+  ['GETFILTER', [1, 1]],
+  ['GETRANGEMIN', [1, 1]],
+  ['GETRANGEMAX', [1, 1]],
+  ['TESTFIELD', [1, 2]],
+  ['VALIDATE', [1, 2]],
+  ['FIELDERROR', [1, 2]],
+  ['FIELDCAPTION', [1, 1]],
+  ['FIELDNAME', [1, 1]],
+  ['FIELDNO', [1, 1]],
+  ['MODIFYALL', [2, 3]],
+  ['CALCFIELDS', [1, Infinity]],
+  ['CALCSUMS', [1, Infinity]],
+  ['SETCURRENTKEY', [1, Infinity]],
+  ['RESET', [0, 0]],
+  ['INIT', [0, 0]],
+  ['COUNT', [0, 0]],
+  ['ISEMPTY', [0, 0]],
+  ['FINDFIRST', [0, 0]],
+  ['FINDLAST', [0, 0]],
+  ['FINDSET', [0, 2]],
+  ['FIND', [0, 1]],
+  ['NEXT', [0, 1]],
+  ['DELETE', [0, 1]],
+  ['DELETEALL', [0, 1]],
+  ['MODIFY', [0, 1]],
+  ['TABLENAME', [0, 0]],
+  ['TABLECAPTION', [0, 0]],
+  ['COPYFILTER', [2, 2]],
+  ['COPYFILTERS', [1, 1]],
+  ['TRANSFERFIELDS', [1, 2]],
+]);
+
+/**
+ * Methods of Page/Report/XMLport/Query variables (S05). These lists are not exhaustive; an unknown
+ * member of such a variable is reported as an analysis boundary, never as an error.
+ */
+export const OBJECT_VARIABLE_METHODS: Readonly<Record<'Page' | 'Report' | 'XMLport' | 'Query' | 'Form' | 'Dataport', ReadonlySet<string>>> = {
+  Page: new Set(['RUN', 'RUNMODAL', 'SETRECORD', 'GETRECORD', 'SETTABLEVIEW', 'SETSELECTIONFILTER', 'LOOKUPMODE', 'EDITABLE', 'CLOSE', 'UPDATE', 'SAVERECORD', 'ACTIVATE', 'OBJECTID', 'CAPTION']),
+  Form: new Set(['RUN', 'RUNMODAL', 'SETRECORD', 'GETRECORD', 'SETTABLEVIEW', 'SETSELECTIONFILTER', 'LOOKUPMODE', 'EDITABLE', 'CLOSE', 'UPDATE', 'SAVERECORD', 'ACTIVATE', 'OBJECTID', 'CAPTION']),
+  Report: new Set(['RUN', 'RUNMODAL', 'SETTABLEVIEW', 'USEREQUESTPAGE', 'USEREQUESTFORM', 'SAVEASPDF', 'SAVEASEXCEL', 'SAVEASWORD', 'SAVEASXML', 'SAVEAS', 'EXECUTE', 'PRINT', 'PREVIEW', 'RUNREQUESTPAGE', 'OBJECTID', 'DEFAULTLAYOUT', 'WORDXMLPART', 'BREAK', 'QUIT', 'SKIP']),
+  XMLport: new Set(['RUN', 'IMPORT', 'EXPORT', 'SETTABLEVIEW', 'SETSOURCE', 'SETDESTINATION', 'FILENAME', 'TEXTENCODING', 'BREAK', 'BREAKUNBOUND', 'QUIT', 'SKIP', 'CURRENTPATH']),
+  Query: new Set(['OPEN', 'READ', 'CLOSE', 'SETFILTER', 'SETRANGE', 'GETFILTER', 'GETFILTERS', 'SAVEASXML', 'SAVEASCSV', 'TOPNUMBEROFROWS', 'COLUMNCAPTION', 'COLUMNNAME', 'COLUMNNO']),
+  Dataport: new Set(['RUN', 'RUNMODAL', 'IMPORT', 'FILENAME', 'SETTABLEVIEW', 'BREAK', 'QUIT', 'SKIP']),
+};

@@ -98,10 +98,11 @@ describe('S01 vertical slice', () => {
     expect(a.index.get('Table', 50000)).toBeUndefined();
   });
 
-  it('reports honest coverage instead of claiming completeness', async () => {
+  it('reports honest coverage (complete only for the supported scope)', async () => {
     const a = await analyzeProject({ root: S01 });
-    expect(a.coverage).toMatchObject({ filesDiscovered: 3, filesParsed: 3, objectsIndexed: 3, extractionGaps: 0, status: 'partial', profileConfirmed: true });
-    expect(a.coverage.unsupportedConstructs).toBeGreaterThan(0); // page SourceExpr not bound, option :: not yet validated
+    expect(a.coverage).toMatchObject({ filesDiscovered: 3, filesParsed: 3, objectsIndexed: 3, extractionGaps: 0, status: 'complete-for-supported-scope', profileConfirmed: true });
+    // S05: page SourceExpr is bound (S04) and option members are validated, so nothing in this slice is unsupported
+    expect(a.coverage.unsupportedConstructs).toBe(0);
     // S03: the page has no code, so no CAL9002; its SourceExpr properties are counted instead
     expect(a.files.find((f) => f.file.relativePath === 'Pages/PAG50000.TXT')!.parse!.unanalysedProperties).toBe(2);
   });

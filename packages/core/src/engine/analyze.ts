@@ -14,6 +14,7 @@ import { TOOL_VERSION } from '../version';
 import { PLATFORM_MODEL_VERSION } from '../platform-model/builtins';
 import { findProfile, TargetProfile } from '../platform-model/profiles';
 import type { ObjectNode } from '../export-parser/model';
+import type { CodeSection, TriggerBody, TypeRef, VariableDecl } from '../cal-parser/ast';
 import { discoverSources } from './discover';
 import { CONFIG_FILE, loadConfig, LoadedConfig, locateConfigProblem } from './config';
 
@@ -199,12 +200,75 @@ const yieldToEventLoop = () => new Promise<void>((r) => setImmediate(r));
  */
 const EVENT_ATTRIBUTES = new Set(['EVENTSUBSCRIBER', 'INTEGRATION', 'BUSINESS']);
 
+/**
+ * Data types whose availability depends on the platform generation (S05, LNG-014). Only well
+ * documented gates are listed; everything else is accepted for every profile.
+ */
+function typeGate(t: TypeRef, profile: TargetProfile): string | undefined {
+  const name = t.name.toUpperCase();
+  const g = profile.generation;
+  const not = (what: string, since: string) => `${what} requires ${since}; not available in ${profile.displayName}.`;
+  if (name === 'QUERY' && g < 2013) return not('Query variables', 'NAV 2013 or later');
+  if (name === 'FILTERPAGEBUILDER' && g < 2013) return not('FilterPageBuilder', 'NAV 2013 or later');
+  if (name === 'NOTIFICATION' && g < 2017) return not('Notification', 'NAV 2017 or later');
+  if (name === 'DOTNET' && (profile.id === 'NAV2009' || profile.id === 'NAV2009SP1')) return not('DotNet variables', 'NAV 2009 R2 or later');
+  if ((name === 'FORM' || name === 'DATAPORT') && g >= 2013) {
+    return `${name === 'FORM' ? 'Form' : 'Dataport'} variables were removed in NAV 2013; not available in ${profile.displayName}.`;
+  }
+  return undefined;
+}
+
+/** All declared types of an object: globals, parameters, return types and trigger/procedure locals. */
+function collectTypeRefs(node: ObjectNode): TypeRef[] {
+  const out: TypeRef[] = [];
+  const addType = (t: TypeRef | undefined) => {
+    for (let cur = t; cur; cur = cur.elementType) out.push(cur);
+  };
+  const addVars = (vars: VariableDecl[] | undefined) => vars?.forEach((v) => addType(v.type));
+  const visit = (value: unknown, key: string): void => {
+    if (!value || typeof value !== 'object' || key === 'body') return;
+    if (Array.isArray(value)) {
+      value.forEach((v) => visit(v, ''));
+      return;
+    }
+    const o = value as Record<string, unknown>;
+    if (key === 'code') {
+      const code = o as unknown as CodeSection;
+      addVars(code.variables);
+      for (const p of code.procedures) {
+        addVars(p.parameters);
+        addType(p.returnType);
+        addVars(p.variables);
+      }
+      return;
+    }
+    if (key === 'trigger') {
+      addVars((o as unknown as TriggerBody).variables);
+      return;
+    }
+    for (const [k, v] of Object.entries(o)) visit(v, k);
+  };
+  visit(node.sections, '');
+  return out;
+}
+
 function profileDiagnostics(file: SourceFile, node: ObjectNode, profile: TargetProfile): CalDiagnostic[] {
   const out: CalDiagnostic[] = [];
   const warn = (id: string, message: string, start: number, end: number) =>
     out.push(fileDiagnostic(file, { id, message, start, end, severity: 'warning', category: 'core' }));
   if (!profile.objectTypes.includes(node.type)) {
     warn('CAL0011', `${node.type} objects do not exist in ${profile.displayName}. Check the target profile in calconfig.json.`, node.typeSpan.start, node.typeSpan.end);
+  }
+  for (const t of collectTypeRefs(node)) {
+    const gate = typeGate(t, profile);
+    if (gate) warn('CAL0013', gate, t.start, t.end);
+  }
+  for (const proc of node.sections.flatMap((s) => s.code?.procedures ?? [])) {
+    for (const a of proc.attributes) {
+      if (a.name.toUpperCase() === 'TRYFUNCTION' && profile.generation < 2016) {
+        warn('CAL0013', `[TryFunction] requires NAV 2016 or later; not available in ${profile.displayName}.`, a.start, a.end);
+      }
+    }
   }
   if (!profile.events) {
     for (const section of node.sections) {

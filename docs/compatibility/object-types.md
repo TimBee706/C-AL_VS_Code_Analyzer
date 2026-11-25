@@ -1,10 +1,10 @@
 # Verarbeitungstiefe je Objektart (LNG-012)
 
-Stand: S04. Implizite Kontexte je Objektart: [ADR-0004](../adr/0004-name-resolution-s01.md). „Deklarationen“ = Zeilen als typisierte Elemente extrahiert, statische Objektverweise geprüft.
+Stand: S05. Implizite Kontexte je Objektart: [ADR-0004](../adr/0004-name-resolution-s01.md). „Deklarationen“ = Zeilen als typisierte Elemente extrahiert, statische Objektverweise geprüft.
 
 | Objektart | Profile | Struktur | Deklarationen | Code gebunden | Grenzen |
 |---|---|---|---|---|---|
-| Table | alle | ja | Felder, Schlüssel, Properties, globale Variablen, Prozeduren | ja | `CalcFormula`, `TableRelation` ungebunden (gezählt) |
+| Table | alle | ja | Felder, Schlüssel, Properties, globale Variablen, Prozeduren | ja | `CalcFormula` und bedingte/gefilterte `TableRelation` ungebunden (gezählt); einfache `TableRelation` (`Tabelle`, `Tabelle.Feld`) gebunden (S05) |
 | Codeunit | alle | ja | Properties, Variablen, Prozeduren, Event-Attribute | ja | Event-Attribute vor NAV 2016 → CAL0012 |
 | Page | alle | ja | Controls, Actions, Parts; `SourceTable`, `CardPageID`, `RunObject`, `PagePartID` | ja (S04), inkl. `SourceExpr` | `RunPageLink`, `SubPageLink` ungebunden; `CurrPage`-Mitglieder unbekannt |
 | Report (RTC, `DATASET`) | NAV 2013+ (2009 R2: siehe Classic) | ja | DataItems, Columns, Request-Page, Labels | ja (S04), inkl. `SourceExpr` | RDLC/Word-Layout nur Payload |

@@ -19,6 +19,8 @@ import {
   CODEUNIT_METHODS,
   GLOBAL_FUNCTIONS,
   OBJECT_NAMESPACES,
+  OBJECT_VARIABLE_METHODS,
+  RECORD_METHOD_ARITY,
   RECORD_FIELD_ARGUMENTS,
   RECORD_METHODS,
 } from '../platform-model/builtins';
@@ -69,6 +71,8 @@ interface Scope {
   implicit: Map<string, VariableSymbol>;
   implicitRecord?: RecordCtx;
   withStack: RecordCtx[];
+  /** Set inside procedures: whether the procedure declares a return value (S05). */
+  procedure?: { name: string; hasReturn: boolean };
 }
 
 interface Typed {
@@ -79,6 +83,8 @@ interface Typed {
 }
 
 const UNKNOWN: TypeInfo = { kind: 'unknown' };
+/** Simple types that can never be indexed (Text/Code allow character access). */
+const NON_INDEXABLE = new Set(['INTEGER', 'BIGINTEGER', 'DECIMAL', 'BOOLEAN', 'DATE', 'TIME', 'DATETIME', 'OPTION', 'GUID']);
 
 const lookupCache = new WeakMap<ObjectSymbol, { fields: Map<string, FieldSymbol>; procedures: Map<string, ProcedureSymbol>; globals: Map<string, VariableSymbol> }>();
 
@@ -168,7 +174,12 @@ export class Binder {
         }
       }
       if (section.kind === 'fields') {
-        for (const f of section.fields ?? []) for (const prop of f.properties) this.bindTriggerProperty(prop, objectRecord, globals);
+        for (const f of section.fields ?? []) {
+          for (const prop of f.properties) {
+            if (prop.name.toUpperCase() === 'TABLERELATION' && !prop.trigger) this.bindTableRelation(prop);
+            else this.bindTriggerProperty(prop, objectRecord, globals);
+          }
+        }
       }
       if (section.kind === 'keys') {
         for (const k of section.keys ?? []) for (const prop of k.properties) this.bindTriggerProperty(prop, objectRecord, globals);
@@ -181,6 +192,7 @@ export class Binder {
       for (const prop of el.properties) {
         if (prop.trigger) this.bindTriggerProperty(prop, ctx, globals);
         else if (prop.name.toUpperCase() === 'SOURCEEXPR') this.bindSourceExpr(prop, ctx, globals);
+        else if (prop.name.toUpperCase() === 'TABLERELATION') this.bindTableRelation(prop);
       }
     });
     return this.result();
@@ -370,6 +382,7 @@ export class Binder {
       };
     }
     this.declareLocals(scope, parentId, p.variables);
+    scope.procedure = { name: p.name.name, hasReturn: !!p.returnType };
     if (procSym) this.addRef(p.name, { kind: 'procedure', object: this.self, procedure: procSym });
     if (p.body) this.bindStatement(p.body, scope, globals);
   }
@@ -407,13 +420,16 @@ export class Binder {
       case 'compound':
         for (const st of s.statements) this.bindStatement(st, scope, globals);
         break;
-      case 'assign':
-        expr(s.target);
+      case 'assign': {
+        const target = expr(s.target);
         expr(s.value);
+        if (target && s.operator === ':=') this.checkLiteralAssignment(target, s.value);
         break;
-      case 'expr':
-        expr(s.expression);
+      }
+      case 'expr': {
+        expr(s.expression); // `Proc;` without parentheses is checked as a call with no arguments
         break;
+      }
       case 'if':
         expr(s.condition);
         this.bindStatement(s.then, scope, globals);
@@ -457,6 +473,9 @@ export class Binder {
       }
       case 'exit':
         expr(s.value);
+        if (s.value && scope.procedure && !scope.procedure.hasReturn) {
+          this.report('CAL0110', 'error', 'core', `EXIT with a value in procedure '${scope.procedure.name}', which has no return value.`, s.value);
+        }
         break;
       default:
         break;
@@ -581,10 +600,7 @@ export class Binder {
       return { type: UNKNOWN };
     }
     if (t.kind === 'object') {
-      if (t.objectType !== 'Codeunit') {
-        this.coverage.unsupportedConstructs++;
-        return { type: UNKNOWN };
-      }
+      if (t.objectType !== 'Codeunit') return this.objectVariableMember(t, member);
       const cu = t.id !== undefined ? this.index.get('Codeunit', t.id) : t.name ? this.index.getByName('Codeunit', t.name) : undefined;
       if (!cu || cu.extraction !== 'complete') return { type: UNKNOWN };
       const upper = member.name.toUpperCase();
@@ -615,7 +631,27 @@ export class Binder {
     return { type: UNKNOWN };
   }
 
+  /**
+   * Binds an expression. A procedure or record method named without parentheses is a call with no
+   * arguments (C/AL has no function references), so its arity is checked here (LNG-008).
+   */
   private visit(e: Expression, scope: Scope, globals: Map<string, VariableSymbol>): Typed {
+    const t = this.visitExpression(e, scope, globals);
+    if (e.kind === 'ident' || e.kind === 'member') {
+      if (t.target?.kind === 'procedure') {
+        const n = t.target.procedure.parameters.length;
+        this.checkArity(n, n, 0, `procedure '${t.target.procedure.name}'`, e);
+        return { type: t.target.procedure.returnType ?? UNKNOWN, target: t.target };
+      }
+      if (t.recordMethod) {
+        const arity = RECORD_METHOD_ARITY.get(t.recordMethod.name);
+        if (arity) this.checkArity(arity[0], arity[1], 0, t.recordMethod.name, e);
+      }
+    }
+    return t;
+  }
+
+  private visitExpression(e: Expression, scope: Scope, globals: Map<string, VariableSymbol>): Typed {
     switch (e.kind) {
       case 'ident':
         return this.resolveName(e, scope, globals);
@@ -626,21 +662,46 @@ export class Binder {
         return this.memberOf(recv, e.member, e.object);
       }
       case 'call': {
-        const callee = this.visit(e.callee, scope, globals);
+        const callee = this.visitExpression(e.callee, scope, globals);
         const fieldArgs = callee.recordMethod ? RECORD_FIELD_ARGUMENTS.get(callee.recordMethod.name) : undefined;
+        const argTypes: (Typed | undefined)[] = [];
         e.args.forEach((arg, i) => {
           const isFieldArg = fieldArgs && (fieldArgs === 'all' || fieldArgs.includes(i));
           if (isFieldArg && arg.kind === 'ident' && callee.recordMethod) {
             this.fieldArgument(callee.recordMethod.ctx, arg, callee.recordMethod.name);
-          } else this.visit(arg, scope, globals);
+            argTypes.push(undefined);
+          } else argTypes.push(this.visit(arg, scope, globals));
         });
-        if (callee.target?.kind === 'procedure') return { type: callee.target.procedure.returnType ?? UNKNOWN };
+        if (callee.target?.kind === 'procedure') {
+          const params = callee.target.procedure.parameters;
+          this.checkArity(params.length, params.length, e.args.length, `procedure '${callee.target.procedure.name}'`, e.callee);
+          params.forEach((param, i) => {
+            const arg = e.args[i];
+            if (param.byRef && arg && !this.isAssignable(arg, argTypes[i])) {
+              this.report('CAL0106', 'error', 'core', `Parameter '${param.name}' of '${callee.target!.kind === 'procedure' ? callee.target!.procedure.name : ''}' is VAR; pass a variable, field or array element, not an expression.`, arg);
+            }
+          });
+          return { type: callee.target.procedure.returnType ?? UNKNOWN };
+        }
+        if (callee.recordMethod) {
+          const arity = RECORD_METHOD_ARITY.get(callee.recordMethod.name);
+          if (arity) this.checkArity(arity[0], arity[1], e.args.length, callee.recordMethod.name, e.callee);
+        }
         return { type: UNKNOWN };
       }
       case 'index': {
         const obj = this.visit(e.object, scope, globals);
         for (const i of e.indices) this.visit(i, scope, globals);
-        if (obj.type.kind === 'array') return { type: obj.type.element };
+        if (obj.type.kind === 'array') {
+          if (e.indices.length !== obj.type.dimensions.length && obj.type.dimensions.length > 0) {
+            this.report('CAL0111', 'error', 'core', `Array has ${obj.type.dimensions.length} dimension(s) but ${e.indices.length} index(es) are given.`, e);
+          }
+          return { type: obj.type.element };
+        }
+        if (obj.type.kind === 'record' || (obj.type.kind === 'simple' && NON_INDEXABLE.has(obj.type.name))) {
+          this.report('CAL0111', 'error', 'core', `A value of type ${formatType(obj.type)} cannot be indexed.`, e);
+        }
+        if (obj.type.kind === 'simple' && (obj.type.name === 'TEXT' || obj.type.name === 'CODE')) return { type: { kind: 'simple', name: 'CHAR' } };
         return { type: UNKNOWN };
       }
       case 'scope': {
@@ -657,9 +718,15 @@ export class Binder {
           }
           return { type: { kind: 'simple', name: 'INTEGER' } };
         }
-        // Option member access (Type::Item, "Table".Field::Member): the left side is bound, the
-        // member itself is validated in S05.
-        this.visit(e.left, scope, globals);
+        // Option member access (Type::Item, "Table".Field::Member)
+        const lt = this.visit(e.left, scope, globals);
+        if (lt.type.kind === 'option' && lt.type.members.length > 0) {
+          const want = e.member.name.trim().toUpperCase();
+          if (!lt.type.members.some((m) => m.trim().toUpperCase() === want)) {
+            this.report('CAL0107', 'error', 'core', `'${e.member.name}' is not an option of ${formatType(lt.type)}.`, e.member);
+          }
+          return { type: lt.type };
+        }
         this.coverage.unsupportedConstructs++;
         return { type: UNKNOWN };
       }
@@ -682,6 +749,104 @@ export class Binder {
       default:
         return { type: UNKNOWN };
     }
+  }
+
+  // ---- S05 semantic checks ---------------------------------------------------------------
+
+  private checkArity(min: number, max: number, given: number, what: string, span: Span): void {
+    if (given >= min && given <= max) return;
+    const expected = min === max ? `${min}` : max === Infinity ? `at least ${min}` : `${min}–${max}`;
+    this.report('CAL0105', 'error', 'core', `${what} expects ${expected} argument(s), ${given} given.`, span);
+  }
+
+  /** VAR arguments must be variables, fields or array elements (LNG-008). Unknown targets pass. */
+  private isAssignable(arg: Expression, typed: Typed | undefined): boolean {
+    const e = arg.kind === 'paren' ? arg.expression : arg;
+    if (e.kind === 'index') return true;
+    if (e.kind === 'ident' || e.kind === 'member') {
+      const k = typed?.target?.kind;
+      return k === undefined || k === 'variable' || k === 'field';
+    }
+    return e.kind === 'errorExpr';
+  }
+
+  /** Literal assigned to an incompatible simple type, or a text literal longer than the target. */
+  private checkLiteralAssignment(target: Typed, value: Expression): void {
+    const lit = value.kind === 'literal' ? value : value.kind === 'unary' && value.operand.kind === 'literal' ? value.operand : undefined;
+    if (!lit || target.type.kind !== 'simple') return;
+    const t = target.type.name;
+    const lt = lit.literalType;
+    const numeric = lt === 'integer' || lt === 'decimal' || lt === 'biginteger';
+    const allowed: Record<string, boolean | undefined> = {
+      INTEGER: numeric,
+      BIGINTEGER: numeric,
+      DECIMAL: numeric,
+      TEXT: lt === 'string',
+      CODE: lt === 'string',
+      BOOLEAN: lt === 'boolean',
+      DATE: lt === 'date',
+      TIME: lt === 'time',
+    };
+    const ok = allowed[t];
+    if (ok === false) {
+      this.report('CAL0108', 'error', 'core', `A ${lt} value cannot be assigned to ${formatType(target.type)}.`, value);
+      return;
+    }
+    if ((t === 'TEXT' || t === 'CODE') && lt === 'string' && target.type.length !== undefined) {
+      const len = lit.raw.slice(1, -1).replace(/''/g, "'").length;
+      if (len > target.type.length) {
+        this.report('CAL0109', 'warning', 'core', `Text of length ${len} does not fit into ${formatType(target.type)}; this overflows at runtime.`, value);
+      }
+    }
+  }
+
+  /** Members of Page/Report/XMLport/Query/Form/Dataport variables. */
+  private objectVariableMember(t: Extract<TypeInfo, { kind: 'object' }>, member: Identifier): Typed {
+    const obj = t.id !== undefined ? this.index.get(t.objectType, t.id) : t.name ? this.index.getByName(t.objectType, t.name) : undefined;
+    const upper = member.name.toUpperCase();
+    if (obj && obj.extraction === 'complete') {
+      const proc = lookups(obj).procedures.get(upper);
+      if (proc) {
+        const target: SymbolTarget = { kind: 'procedure', object: obj, procedure: proc };
+        this.addRef(member, target);
+        if (proc.local) this.report('CAL0104', 'error', 'core', `Procedure '${proc.name}' of ${obj.type} ${obj.id} "${obj.name}" is LOCAL and cannot be called from here.`, member);
+        return { type: proc.returnType ?? UNKNOWN, target };
+      }
+    }
+    const methods = (OBJECT_VARIABLE_METHODS as Record<string, ReadonlySet<string>>)[t.objectType];
+    if (!member.quoted && methods?.has(upper)) {
+      const target: SymbolTarget = { kind: 'builtin', name: upper, receiver: t.objectType };
+      this.addRef(member, target);
+      return { type: UNKNOWN, target };
+    }
+    // The method lists are not exhaustive: an unknown member is a boundary, not an error.
+    this.coverage.unresolvedNames++;
+    this.report('CAL9001', 'info', 'coverage', `'${member.name}' is neither a procedure of ${t.objectType} ${t.id ?? t.name ?? '?'} nor a modelled ${t.objectType} method; checks depending on it are skipped.`, member, 'heuristic');
+    return { type: UNKNOWN };
+  }
+
+  /** Simple TableRelation values: `Table`, `"Table"`, `Table.Field` (no WHERE/IF; S05). */
+  private bindTableRelation(prop: PropertyNode): void {
+    const m = /^(?:"([^"]+)"|([A-Za-z0-9_]+))(?:\.(?:"([^"]+)"|(.+)))?$/.exec(prop.value.trim());
+    if (!m) return; // conditional/filtered relations stay an analysis boundary
+    const tableName = m[1] ?? m[2];
+    const fieldName = m[3] ?? m[4];
+    const base = prop.valueSpan.start + (prop.value.length - prop.value.trimStart().length);
+    const tableSpan = { start: base, end: base + (m[1] ? m[1].length + 2 : m[2].length) };
+    const table = /^\d+$/.test(tableName) ? undefined : this.index.getByName('Table', tableName);
+    this.coverage.boundProperties++;
+    if (!table) {
+      this.coverage.unresolvedStaticReferences++;
+      this.report('CAL0102', 'error', 'core', `Table "${tableName}" (TableRelation) is not part of the project.`, tableSpan);
+      return;
+    }
+    this.addRef(tableSpan, { kind: 'object', object: table });
+    if (!fieldName || table.extraction !== 'complete') return;
+    const fieldStart = tableSpan.end + 1;
+    const fieldSpan = { start: fieldStart, end: fieldStart + (m[3] ? m[3].length + 2 : m[4].length) };
+    const field = lookups(table).fields.get(fieldName.toUpperCase());
+    if (field) this.addRef(fieldSpan, { kind: 'field', object: table, field });
+    else this.report('CAL0101', 'error', 'core', `'${fieldName}' is not a field of Table ${table.id} "${table.name}" (TableRelation).`, fieldSpan);
   }
 
   /** Field-name argument of SETRANGE/TESTFIELD/... (LNG-009). */

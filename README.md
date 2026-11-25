@@ -34,7 +34,7 @@ Policyaktion · `4` Abbruch. JSON erscheint ausschließlich auf stdout.
 1. Extension aus `packages/vscode` starten (F5 im Extension-Development-Host oder `npm run package -w cal-workbench-vscode`).
 2. Exportordner öffnen, **F1 → C/AL: Projekt einrichten** (NAV-Version wählen, Vorschau bestätigen).
 3. **F1 → C/AL: Symbolpakete erstellen** – Fortschritt, Abbruch und Abschlussmeldung mit echten Zählwerten.
-4. Exportdateien zeigen Hervorhebung, Live-Diagnosen in *Probleme*, Hover, *Gehe zu Definition*, *Alle Referenzen suchen* und Gliederung – in allen Objektarten.
+4. Exportdateien zeigen Hervorhebung, Live-Diagnosen in *Probleme*, Hover, *Gehe zu Definition*, *Alle Referenzen suchen* und Gliederung – in allen Objektarten. Typprüfungen (Argumentanzahl, `VAR`, Literale, Option-Mitglieder, Arrays) und Versionsgates je Zielprofil laufen live und in `calcheck`.
 
 Konfiguration: `calconfig.json` im Projektstamm ([Schema](packages/vscode/schemas/calconfig.schema.json)).
 Generierte Ordner `.calpackages/` und `.calbuild/` enthalten Quellnamen und Signaturen: als vertrauliche
