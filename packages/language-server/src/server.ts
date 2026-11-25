@@ -1,7 +1,12 @@
 import {
   CodeAction,
   CodeActionKind,
+  CompletionItem,
+  CompletionItemKind,
   createConnection,
+  FoldingRange,
+  SemanticTokensBuilder,
+  SignatureHelp,
   Diagnostic,
   DiagnosticSeverity,
   DidChangeWatchedFilesParams,
@@ -23,7 +28,13 @@ import * as path from 'node:path';
 import {
   analyzeProject,
   CalDiagnostic,
+  CompletionKind,
   CONFIG_FILE,
+  foldingRanges,
+  LanguageServices,
+  SEMANTIC_TOKEN_MODIFIERS,
+  SEMANTIC_TOKEN_TYPES,
+  semanticTokens,
   describeTarget,
   FileAnalysis,
   findReferences,
@@ -112,12 +123,12 @@ class Project {
     return fsPath === this.root || isInside(this.root, fsPath);
   }
 
-  private overlays(): Map<string, { text: string; uri: string }> {
-    const m = new Map<string, { text: string; uri: string }>();
+  private overlays(): Map<string, { text: string; uri: string; version: number }> {
+    const m = new Map<string, { text: string; uri: string; version: number }>();
     for (const doc of documents.all()) {
       const u = URI.parse(doc.uri);
       if (u.scheme !== 'file' || projectFor(u.fsPath) !== this) continue;
-      m.set(pathKey(u.fsPath), { text: doc.getText(), uri: doc.uri });
+      m.set(pathKey(u.fsPath), { text: doc.getText(), uri: doc.uri, version: doc.version });
     }
     return m;
   }
@@ -143,13 +154,14 @@ class Project {
     this.current = analysis;
     this.analysedOverlayText = new Map([...ov].map(([k, v]) => [k, v.text]));
     this.filesByKey = new Map(analysis.files.filter((f) => f.file.path).map((f) => [pathKey(f.file.path!), f]));
-    this.publish(analysis);
+    this.publish(analysis, new Map([...ov.values()].map((o) => [o.uri, o.version])));
     log(
       `${this.root}: ${analysis.coverage.filesDiscovered} files, ${analysis.coverage.objectsIndexed} objects in ${Date.now() - started} ms, ${this.parseCache.hits - hitsBefore} parses reused (snapshot ${analysis.snapshotId}, coverage ${analysis.coverage.status})`,
     );
   }
 
-  private publish(analysis: ProjectAnalysis): void {
+  /** Diagnostics carry the document version they were computed for (UX-003: no stale results). */
+  private publish(analysis: ProjectAnalysis, versions: Map<string, number>): void {
     const byUri = new Map<string, Diagnostic[]>();
     for (const f of analysis.files) byUri.set(f.file.uri, []);
     for (const d of analysis.diagnostics) {
@@ -158,7 +170,7 @@ class Project {
       if (!byUri.has(d.uri)) byUri.set(d.uri, []);
       byUri.get(d.uri)!.push(ld);
     }
-    for (const [uri, diagnostics] of byUri) connection.sendDiagnostics({ uri, diagnostics });
+    for (const [uri, diagnostics] of byUri) connection.sendDiagnostics({ uri, diagnostics, version: versions.get(uri) });
     // deleted, renamed or newly excluded files: clear stale diagnostics (WS-012)
     for (const uri of this.published) if (!byUri.has(uri)) connection.sendDiagnostics({ uri, diagnostics: [] });
     this.published = new Set(byUri.keys());
@@ -291,6 +303,10 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
       hoverProvider: true,
       referencesProvider: true,
       documentSymbolProvider: true,
+      completionProvider: { triggerCharacters: ['.', ':'] },
+      signatureHelpProvider: { triggerCharacters: ['(', ','], retriggerCharacters: [','] },
+      semanticTokensProvider: { legend: { tokenTypes: [...SEMANTIC_TOKEN_TYPES], tokenModifiers: [...SEMANTIC_TOKEN_MODIFIERS] }, full: true },
+      foldingRangeProvider: true,
       codeActionProvider: { codeActionKinds: [CodeActionKind.QuickFix] },
       workspace: supportsFolders ? { workspaceFolders: { supported: true, changeNotifications: true } } : undefined,
     },
@@ -365,6 +381,73 @@ connection.onCodeAction((params): CodeAction[] => {
   return ids
     .filter((id) => id !== 'CAL0007')
     .map((id) => ({ title: `Configure rule ${id}…`, kind: CodeActionKind.QuickFix, command: { title: `Configure rule ${id}…`, command: 'calWorkbench.configureRule', arguments: [id] } }));
+});
+
+/** Up-to-date file analysis and offset for a position (answers use the unsaved editor text). */
+async function fileAt(uri: string, position?: Pos): Promise<{ project: Project; file: FileAnalysis; offset: number } | undefined> {
+  const project = projectForUri(uri);
+  if (!project) return undefined;
+  await project.ensureFresh();
+  const file = project.fileFor(uri);
+  if (!file || !project.current) return undefined;
+  let offset = 0;
+  if (position) {
+    try {
+      offset = file.file.lineMap.offsetAt(position);
+    } catch {
+      return undefined;
+    }
+  }
+  return { project, file, offset };
+}
+
+const COMPLETION_KIND: Record<CompletionKind, CompletionItemKind> = {
+  variable: CompletionItemKind.Variable,
+  field: CompletionItemKind.Field,
+  procedure: CompletionItemKind.Function,
+  method: CompletionItemKind.Method,
+  function: CompletionItemKind.Function,
+  keyword: CompletionItemKind.Keyword,
+  enumMember: CompletionItemKind.EnumMember,
+  object: CompletionItemKind.Class,
+  namespace: CompletionItemKind.Module,
+};
+
+connection.onCompletion(async (params): Promise<CompletionItem[]> => {
+  const at = await fileAt(params.textDocument.uri, params.position);
+  if (!at) return [];
+  const result = new LanguageServices(at.project.current!).completions(at.file, at.offset);
+  return result.items.map((i, n) => ({
+    label: i.label,
+    kind: COMPLETION_KIND[i.kind],
+    detail: i.detail,
+    insertText: i.insertText,
+    sortText: `${['variable', 'field', 'enumMember', 'object'].includes(i.kind) ? 0 : i.kind === 'procedure' || i.kind === 'method' ? 1 : 2}${String(n).padStart(5, '0')}`,
+  }));
+});
+
+connection.onSignatureHelp(async (params): Promise<SignatureHelp | null> => {
+  const at = await fileAt(params.textDocument.uri, params.position);
+  if (!at) return null;
+  const sig = new LanguageServices(at.project.current!).signature(at.file, at.offset);
+  if (!sig) return null;
+  return { signatures: [{ label: sig.label, parameters: sig.parameters.map((p) => ({ label: p })) }], activeSignature: 0, activeParameter: sig.activeParameter };
+});
+
+connection.languages.semanticTokens.on(async (params) => {
+  const builder = new SemanticTokensBuilder();
+  const at = await fileAt(params.textDocument.uri);
+  if (!at) return builder.build();
+  for (const t of semanticTokens(at.file)) {
+    const mods = t.modifiers.reduce((m, x) => m | (1 << SEMANTIC_TOKEN_MODIFIERS.indexOf(x)), 0);
+    builder.push(t.line, t.character, t.length, SEMANTIC_TOKEN_TYPES.indexOf(t.type), mods);
+  }
+  return builder.build();
+});
+
+connection.onFoldingRanges(async (params): Promise<FoldingRange[]> => {
+  const at = await fileAt(params.textDocument.uri);
+  return at ? foldingRanges(at.file) : [];
 });
 
 connection.onReferences(async (params): Promise<Location[]> => {
