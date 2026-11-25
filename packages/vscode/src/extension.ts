@@ -6,6 +6,7 @@ import {
   CONFIG_FILE,
   createSymbolPackages,
   defaultConfig,
+  findUnencodable,
   loadConfig,
   PackageLockedError,
   PackagePolicyError,
@@ -77,7 +78,60 @@ async function maybeAssignLanguage(doc: vscode.TextDocument): Promise<void> {
   if (doc.languageId !== 'plaintext') return;
   if (!/\.txt$/i.test(doc.uri.fsPath) || !isInsideProject(doc.uri.fsPath)) return;
   const line = doc.lineCount > 0 ? doc.lineAt(0).text : firstLine(doc.uri.fsPath);
-  if (OBJECT_HEADER.test(line)) await vscode.languages.setTextDocumentLanguage(doc, 'cal');
+  if (OBJECT_HEADER.test(line)) {
+    const calDoc = await vscode.languages.setTextDocumentLanguage(doc, 'cal');
+    await checkOpenEncoding(calDoc);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Encoding safeguards (WS-008, WS-010)
+
+const encodingWarned = new Set<string>();
+
+function configuredEncoding(uri: vscode.Uri): string | undefined {
+  return vscode.workspace.getConfiguration('files', uri).get<string>('encoding');
+}
+
+/** Warn once per folder when C/AL files would be opened with an encoding other than CP850. */
+async function checkOpenEncoding(doc: vscode.TextDocument): Promise<void> {
+  if (doc.languageId !== 'cal' || doc.uri.scheme !== 'file') return;
+  const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
+  if (!folder || encodingWarned.has(folder.uri.toString())) return;
+  const enc = configuredEncoding(doc.uri);
+  if (enc === 'cp850') return;
+  encodingWarned.add(folder.uri.toString());
+  const fix = t('Use CP850 for this folder');
+  const choice = await vscode.window.showWarningMessage(
+    t('C/AL exports are CP850, but this folder opens files as "{0}". Umlauts may be shown and saved incorrectly.', enc ?? 'utf8'),
+    fix,
+  );
+  if (choice === fix) {
+    await vscode.workspace.getConfiguration('files', folder.uri).update('encoding', 'cp850', vscode.ConfigurationTarget.WorkspaceFolder);
+    void vscode.window.showInformationMessage(t('CP850 set for {0}. Close and reopen open export files to reload them.', folder.name));
+  }
+}
+
+/**
+ * VS Code cannot veto a save from an extension; the live diagnostic CAL0006 warns before saving
+ * and this message names the concrete loss at save time (WS-010).
+ */
+function warnOnSave(e: vscode.TextDocumentWillSaveEvent): void {
+  const doc = e.document;
+  if (doc.languageId !== 'cal' || configuredEncoding(doc.uri) !== 'cp850') return;
+  const bad = findUnencodable(doc.getText());
+  if (bad.length === 0) return;
+  const chars = [...new Set(bad.map((b) => b.char))].slice(0, 5).join(' ');
+  const show = t('Show first occurrence');
+  void vscode.window
+    .showWarningMessage(t('{0} character(s) in {1} cannot be stored as CP850 and are replaced when saving: {2}', bad.length, path.basename(doc.uri.fsPath), chars), show)
+    .then(async (choice) => {
+      if (choice !== show) return;
+      const editor = await vscode.window.showTextDocument(doc);
+      const pos = doc.positionAt(bad[0].offset);
+      editor.selection = new vscode.Selection(pos, pos.translate(0, bad[0].char.length));
+      editor.revealRange(new vscode.Range(pos, pos));
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -326,6 +380,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('calWorkbench.rebuildSymbolPackages', () => createPackages(true)),
     vscode.commands.registerCommand('calWorkbench.showSymbolStatus', showSymbolStatus),
     vscode.workspace.onDidOpenTextDocument((d) => void maybeAssignLanguage(d)),
+    vscode.workspace.onWillSaveTextDocument(warnOnSave),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => void startClient()),
   );
   for (const d of vscode.workspace.textDocuments) void maybeAssignLanguage(d);
   await startClient();

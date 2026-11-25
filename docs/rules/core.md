@@ -10,6 +10,9 @@ downgraded by rulesets (ANA-001, ANA-008). Optional cops (`CALCodeCop`, …) are
 | <a id="cal0003"></a>CAL0003 | warning | File matched the include globs but contains no `OBJECT` header. Narrow `sources.include`. |
 | <a id="cal0004"></a>CAL0004 | error | Duplicate object identity `(type, id)`; the object is not indexed until resolved (WS-004). |
 | <a id="cal0005"></a>CAL0005 | error | File could not be read (I/O, size limit). |
+| <a id="cal0006"></a>CAL0006 | warning | Open editor text contains characters that CP850 cannot store; saving would lose them (WS-008). At most 20 per file. |
+| <a id="cal0007"></a>CAL0007 | error (configuration) | `calconfig.json` is invalid. Reported on the config file, never as a source error; CLI exits with 2 (CLI-005). |
+| <a id="cal0008"></a>CAL0008 | warning (heuristic) | File bytes look like UTF-8 (e.g. `Ã¤` sequences); the export was probably re-saved in the wrong encoding. |
 | <a id="cal0010"></a>CAL0010 | error | C/AL syntax error inside code (triggers, procedures). Parsing recovers locally. |
 | <a id="cal0101"></a>CAL0101 | error | Member is not a field, procedure or built-in method of the referenced table; also field-name arguments of `SETRANGE`, `TESTFIELD`, `CALCFIELDS`, … |
 | <a id="cal0102"></a>CAL0102 | error | A statically referenced object (`Record 18`, `Codeunit 80`) is not part of the project. Member checks on it are skipped (no cascade). |

@@ -8,7 +8,9 @@ import {
   CORE_RULES,
   createSymbolPackages,
   EXIT,
+  LineMap,
   loadConfig,
+  locateConfigProblem,
   PackageLockedError,
   PackagePolicyError,
   removeToolOwnedDirectory,
@@ -162,8 +164,18 @@ async function run(argv: string[]): Promise<number> {
   const loaded = loadConfig(o.project);
   if (loaded.problems.length > 0) {
     // Configuration problems are tool/config errors, never source errors (CLI-005).
-    const msg = loaded.problems.map((p) => `${p.path || '(root)'}: ${p.message}`).join('\n  ');
-    return toolError(o, `Invalid calconfig.json:\n  ${msg}`, EXIT.toolError);
+    const text = loaded.rawText ?? '';
+    const map = new LineMap(text);
+    const problems = loaded.problems.map((p) => {
+      const span = loaded.syntaxErrorOffset !== undefined && p.path === '' ? { start: loaded.syntaxErrorOffset, end: loaded.syntaxErrorOffset } : locateConfigProblem(text, p.path);
+      return { id: 'CAL0007', path: p.path, message: p.message, range: map.rangeOf(span.start, span.end) };
+    });
+    if (o.format === 'json') {
+      process.stdout.write(JSON.stringify({ schemaVersion: 1, command: o.command, status: 'tool-error', toolVersion: TOOL_VERSION, error: 'Invalid calconfig.json', configProblems: problems }, null, 2) + '\n');
+    } else {
+      for (const p of problems) log(`calconfig.json(${p.range.start.line + 1},${p.range.start.character + 1}): error CAL0007: ${p.message}`);
+    }
+    return EXIT.toolError;
   }
   if (!loaded.configPath) log('calcheck: no calconfig.json found — exploration mode with default settings; profile not confirmed.');
 

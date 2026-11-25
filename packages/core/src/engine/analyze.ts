@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { parseExport } from '../export-parser/parser';
 import type { ExportParseResult } from '../export-parser/model';
 import { SourceFile, sha256, sourceFileFromBytes, sourceFileFromText } from '../source-model/source-file';
+import { detectUtf8Suspicion, findUnencodable } from '../source-model/encoding';
 import { CalDiagnostic, helpUriFor, sortDiagnostics } from '../analyzers/diagnostics';
 import { extractObjectSymbol } from '../symbols/extract';
 import { ProjectIndex } from '../symbols/index-store';
@@ -12,7 +13,7 @@ import { Binder, BindResult } from '../binder/binder';
 import { TOOL_VERSION } from '../version';
 import { PLATFORM_MODEL_VERSION } from '../platform-model/builtins';
 import { discoverSources } from './discover';
-import { loadConfig, LoadedConfig } from './config';
+import { CONFIG_FILE, loadConfig, LoadedConfig, locateConfigProblem } from './config';
 
 /** Hard per-file limit (§9.2: payload sizes). Larger files are reported, not parsed. */
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -101,6 +102,56 @@ function fileDiagnostic(file: SourceFile, d: { id: string; message: string; star
   };
 }
 
+/** Maximum number of CAL0006 diagnostics per file; the message of the last one says how many more. */
+const MAX_UNENCODABLE_REPORTS = 20;
+
+/** WS-007 (UTF-8 suspicion on disk bytes) and WS-010 (unsavable characters in editor buffers). */
+function encodingDiagnostics(file: SourceFile, rawBytes: Buffer | undefined): CalDiagnostic[] {
+  const out: CalDiagnostic[] = [];
+  if (rawBytes) {
+    const s = detectUtf8Suspicion(rawBytes);
+    if (s) {
+      const d = fileDiagnostic(file, {
+        id: 'CAL0008',
+        severity: 'warning',
+        category: 'core',
+        message: `File contains ${s.sequences} byte sequence(s) that look like UTF-8, but is decoded as CP850. If the file was saved as UTF-8, umlauts appear garbled; re-export it from C/SIDE or convert it explicitly. The file was not changed.`,
+        start: s.offset,
+        end: Math.min(s.offset + 1, file.text.length),
+      });
+      d.confidence = 'heuristic';
+      out.push(d);
+    }
+  }
+  if (file.overlay && file.encoding === 'cp850') {
+    const bad = findUnencodable(file.text);
+    bad.slice(0, MAX_UNENCODABLE_REPORTS).forEach((u, i) => {
+      const more = i === MAX_UNENCODABLE_REPORTS - 1 && bad.length > MAX_UNENCODABLE_REPORTS ? ` (${bad.length - MAX_UNENCODABLE_REPORTS} more in this file)` : '';
+      out.push(
+        fileDiagnostic(file, {
+          id: 'CAL0006',
+          severity: 'warning',
+          category: 'core',
+          message: `'${u.char}' (U+${u.codePoint.toString(16).toUpperCase().padStart(4, '0')}) cannot be saved as CP850 and would be lost on save${more}.`,
+          start: u.offset,
+          end: u.offset + u.char.length,
+        }),
+      );
+    });
+  }
+  return out;
+}
+
+/** Configuration problems as diagnostics on calconfig.json (S02: understandable config errors). */
+function configDiagnostics(root: string, loaded: LoadedConfig, uriFor: (p: string) => string): CalDiagnostic[] {
+  if (!loaded.problems.length || !loaded.configPath) return [];
+  const file = sourceFileFromText(loaded.rawText ?? '', { uri: uriFor(loaded.configPath), path: loaded.configPath, relativePath: CONFIG_FILE });
+  return loaded.problems.map((p) => {
+    const span = loaded.syntaxErrorOffset !== undefined && p.path === '' ? { start: loaded.syntaxErrorOffset, end: loaded.syntaxErrorOffset } : locateConfigProblem(file.text, p.path);
+    return fileDiagnostic(file, { id: 'CAL0007', severity: 'error', category: 'core', message: p.message, start: span.start, end: span.end });
+  });
+}
+
 const yieldToEventLoop = () => new Promise<void>((r) => setImmediate(r));
 
 /**
@@ -128,13 +179,15 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     const d = discovered.files[i];
     const overlay = opts.overlays?.get(pathKey(d.absolutePath));
     let file: SourceFile;
+    let rawBytes: Buffer | undefined;
     try {
       if (overlay) {
         file = sourceFileFromText(overlay.text, { uri: overlay.uri, path: d.absolutePath, relativePath: d.relativePath });
       } else {
         const size = statSync(d.absolutePath).size;
         if (size > MAX_FILE_BYTES) throw new Error(`File is larger than ${MAX_FILE_BYTES} bytes.`);
-        file = sourceFileFromBytes(readFileSync(d.absolutePath), { uri: uriFor(d.absolutePath), path: d.absolutePath, relativePath: d.relativePath, encoding: config.sources.encoding });
+        rawBytes = readFileSync(d.absolutePath);
+        file = sourceFileFromBytes(rawBytes, { uri: uriFor(d.absolutePath), path: d.absolutePath, relativePath: d.relativePath, encoding: config.sources.encoding });
       }
     } catch (e) {
       const empty = sourceFileFromText('', { uri: uriFor(d.absolutePath), path: d.absolutePath, relativePath: d.relativePath });
@@ -148,6 +201,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     }
     const parse = parseExport(file.text);
     const diagnostics = parse.diagnostics.map((pd) => fileDiagnostic(file, pd));
+    diagnostics.push(...encodingDiagnostics(file, rawBytes));
     const structuralErrors = parse.diagnostics.some((pd) => pd.severity === 'error');
     const multi = parse.objects.length > 1;
     files.push({ file, parse, objects: [], diagnostics, extractionGap: structuralErrors || multi });
@@ -245,6 +299,6 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     }),
   ).slice(0, 32);
 
-  const diagnostics = sortDiagnostics(files.flatMap((f) => f.diagnostics));
+  const diagnostics = sortDiagnostics([...configDiagnostics(root, loaded, uriFor), ...files.flatMap((f) => f.diagnostics)]);
   return { root, loaded, files, index, diagnostics, coverage, snapshotId, targetProfile };
 }

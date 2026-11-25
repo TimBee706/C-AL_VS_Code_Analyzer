@@ -62,7 +62,11 @@ describe('calcheck CLI (CLI-001..CLI-011)', () => {
     writeFileSync(path.join(root, 'calconfig.json'), JSON.stringify({ schemaVersion: 1, target: { version: 'NAV2099' } }));
     const r = calcheck(['check', '--project', root, '--format', 'json']);
     expect(r.code).toBe(2);
-    expect(JSON.parse(r.stdout)).toMatchObject({ status: 'tool-error' });
+    const out = JSON.parse(r.stdout);
+    expect(out).toMatchObject({ status: 'tool-error' });
+    expect(out.configProblems[0]).toMatchObject({ id: 'CAL0007', path: 'target.version' });
+    const text = calcheck(['check', '--project', root]);
+    expect(text.stderr).toMatch(/calconfig\.json\(1,\d+\): error CAL0007: Unknown target version "NAV2099"/);
   });
 
   it('refusing to touch a foreign output directory is a policy error (exit 3)', () => {
