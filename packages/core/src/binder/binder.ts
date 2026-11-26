@@ -101,6 +101,8 @@ interface Typed {
 }
 
 const UNKNOWN: TypeInfo = { kind: 'unknown' };
+/** System option type of FORM.RUNMODAL / PAGE.RUNMODAL results (`ACTION::LookupOK`). */
+const ACTION_TYPE: TypeInfo = { kind: 'option', members: ['OK', 'Cancel', 'LookupOK', 'LookupCancel', 'Yes', 'No', 'RunObject', 'RunSystem'] };
 /** Simple types that can never be indexed (Text/Code allow character access). */
 const NON_INDEXABLE = new Set(['INTEGER', 'BIGINTEGER', 'DECIMAL', 'BOOLEAN', 'DATE', 'TIME', 'DATETIME', 'OPTION', 'GUID']);
 
@@ -222,6 +224,10 @@ export class Binder {
 
   /** Implicit variables of the object type (Rec/xRec, CurrPage, CurrReport, data item records, ...). */
   private objectImplicits = new Map<string, VariableSymbol>();
+  /** A data item's variable name is unknown (its table is outside the export): typo checks are off. */
+  private implicitsIncomplete = false;
+  /** The call argument being bound, when it is an index expression (a row of an array may be passed). */
+  private rowArgument?: Expression;
 
   private implicitVar(name: string, type: TypeInfo, typeText: string, location = this.self.location): VariableSymbol {
     return { symbolId: `${this.self.symbolId}/implicit:${name}`, name, typeText, type, location };
@@ -249,7 +255,10 @@ export class Binder {
     // data items / XMLport table nodes are record variables of the object
     for (const el of this.node.elements) {
       const name = this.dataItemVariableName(el);
-      if (!name) continue;
+      if (!name) {
+        if (el.kind === 'dataItem' && t !== 'Query') this.implicitsIncomplete = true;
+        continue;
+      }
       const ref = objectRefsOf(el.properties, t)[0];
       const loc = el.nameSpan ? { uri: this.file.uri, range: this.range(el.nameSpan) } : this.self.location;
       if (ref?.type === 'Table' && ref.id !== undefined) add(this.implicitVar(name, { kind: 'record', tableId: ref.id }, `Record ${ref.id}`, loc));
@@ -270,7 +279,8 @@ export class Binder {
   private dataItemVariableName(el: ObjectNode['elements'][number]): string | undefined {
     if (el.kind === 'dataItem') {
       if (this.node.type === 'Query') return undefined; // query data items are not variables
-      const explicit = el.properties.find((p) => p.name.toUpperCase() === 'NAME');
+      // NAME= (RDLC/page datasets), DataItemVarName= (classic reports and dataports, N2)
+      const explicit = el.properties.find((p) => p.name.toUpperCase() === 'NAME' || p.name.toUpperCase() === 'DATAITEMVARNAME');
       if (explicit) return explicit.value;
       if (el.section === 'DATASET') return el.name;
       // classic data items default to the name of their table
@@ -450,10 +460,12 @@ export class Binder {
   private bindTriggerProperty(prop: PropertyNode, tableCtx: RecordCtx | undefined, globals: Map<string, VariableSymbol>): void {
     if (!prop.trigger) return;
     const scope = this.newScope(tableCtx);
-    // Codeunit OnRun with TableNo: implicit Rec parameter.
+    // Codeunit OnRun with TableNo: implicit Rec parameter, whose fields and methods are also
+    // visible unqualified (TESTFIELD(Blocked, FALSE) in OnRun, N1c).
     if (this.node.type === 'Codeunit' && prop.name.toUpperCase() === 'ONRUN') {
-      const tableNo = Number(this.self.properties['TableNo']);
+      const tableNo = Number(/\d+/.exec(String(this.self.properties['TableNo'] ?? ''))?.[0]);
       if (Number.isInteger(tableNo) && tableNo > 0) {
+        scope.implicitRecord = this.recordCtx({ kind: 'record', tableId: tableNo });
         scope.implicit.set('REC', {
           symbolId: `${this.self.symbolId}/implicit:Rec`,
           name: 'Rec',
@@ -488,7 +500,7 @@ export class Binder {
         for (const st of s.statements) this.bindStatement(st, scope, globals);
         break;
       case 'assign': {
-        const target = expr(s.target);
+        const target = this.visitTarget(s.target, scope, globals);
         expr(s.value);
         if (target && s.operator === ':=') this.checkLiteralAssignment(target, s.value);
         break;
@@ -629,6 +641,14 @@ export class Binder {
     );
   }
 
+  /** Whether `upper` names a variable, field or procedure visible in `scope` (records of WITH included). */
+  private visibleName(upper: string, scope: Scope, globals: Map<string, VariableSymbol>): boolean {
+    if (scope.locals.has(upper) || scope.parameters.has(upper) || scope.returnVar?.name.toUpperCase() === upper) return true;
+    if (globals.has(upper) || scope.implicit.has(upper) || lookups(this.self).procedures.has(upper)) return true;
+    const ctxs = [...scope.withStack, ...(scope.implicitRecord ? [scope.implicitRecord] : [])];
+    return ctxs.some((c) => c.status !== 'found' || !c.table || lookups(c.table).fields.has(upper));
+  }
+
   /** A visible variable or own procedure at edit distance 1 (2 for long names) from `upper`. */
   private similarName(upper: string, scope: Scope, globals: Map<string, VariableSymbol>): string | undefined {
     if (upper.length < 4) return undefined;
@@ -701,9 +721,9 @@ export class Binder {
     }
     // A name one typo away from a declared name is almost certainly a typo (L1): an error, not a
     // model gap. Other unknown names stay an analysis boundary until the platform model is `tested`.
-    const similar = id.quoted ? undefined : this.similarName(upper, scope, globals);
+    const similar = id.quoted || this.implicitsIncomplete ? undefined : this.similarName(upper, scope, globals);
     if (similar) {
-      this.report('CAL0115', 'error', 'core', `'${id.name}' is not declared. Did you mean '${similar}'?`, id);
+      this.report('CAL0115', 'warning', 'core', `'${id.name}' is not declared. Did you mean '${similar}'?`, id);
       return { type: UNKNOWN };
     }
     // In a scope whose names are all known (L1, Timo's decision): a table or codeunit, no WITH on
@@ -712,7 +732,7 @@ export class Binder {
     if (!id.quoted && this.safeScope(scope)) {
       this.report(
         'CAL0116',
-        'error',
+        'warning',
         'core',
         `'${id.name}' is not declared as a variable, parameter or procedure of ${this.node.type} ${this.node.id}. ` +
           'If it is a system function the platform model does not know, add it to platform.functions in calconfig.json.',
@@ -796,7 +816,22 @@ export class Binder {
     const t = this.visitValue(e, scope, globals);
     if (t.noValue && !statement) {
       // L5: `IF Proc THEN`, `x := Proc;` with a procedure that has no return value
-      this.report('CAL0114', 'error', 'core', `Procedure '${t.noValue}' has no return value and cannot be used in an expression.`, e);
+      this.report('CAL0114', 'warning', 'core', `Procedure '${t.noValue}' has no return value and cannot be used in an expression.`, e);
+    }
+    return t;
+  }
+
+  /**
+   * The target of `:=`. A procedure as target (`Progressbar.BarSize := 50` on a codeunit with
+   * PROCEDURE BarSize(NewValue)) is not modelled: one coverage note, no arity or value errors (N4).
+   */
+  private visitTarget(e: Expression, scope: Scope, globals: Map<string, VariableSymbol>): Typed | undefined {
+    if (e.kind !== 'ident' && e.kind !== 'member') return this.visit(e, scope, globals);
+    const t = this.visitExpression(e, scope, globals);
+    if (t.target?.kind === 'procedure') {
+      const p = t.target.procedure;
+      this.report('CAL9001', 'info', 'coverage', `Assignment to procedure '${p.name}' is not modelled; checks of this statement are skipped.`, e, 'heuristic');
+      return undefined;
     }
     return t;
   }
@@ -838,7 +873,11 @@ export class Binder {
           if (isFieldArg && arg.kind === 'ident' && callee.recordMethod) {
             this.fieldArgument(callee.recordMethod.ctx, arg, callee.recordMethod.name);
             argTypes.push(undefined);
-          } else argTypes.push(this.visit(arg, scope, globals));
+          } else {
+            this.rowArgument = arg.kind === 'index' ? arg : undefined;
+            argTypes.push(this.visit(arg, scope, globals));
+            this.rowArgument = undefined;
+          }
         });
         if (callee.target?.kind === 'procedure') {
           const params = callee.target.procedure.parameters;
@@ -876,6 +915,8 @@ export class Binder {
           const dims = type.dimensions.length;
           let used = 0;
           while (g < groups.length && used < dims) used += groups[g++].length;
+          // CustAddr[ColumnNo] on ARRAY [3,8]: one row, passed as an argument to an ARRAY [8] parameter (A2)
+          if (used < dims && g === groups.length && this.rowArgument === e) return { type: { ...type, dimensions: type.dimensions.slice(used) } };
           if (used !== dims) {
             this.report('CAL0111', 'error', 'core', `Array has ${dims} dimension(s) but ${used} index(es) are given.`, e);
             return { type: UNKNOWN };
@@ -905,6 +946,12 @@ export class Binder {
           if (target) this.addRef(e.member, { kind: 'object', object: target });
           else this.missingObject(ns, /^\d+$/.test(e.member.name) ? Number(e.member.name) : undefined, e.member.name, e.member);
           return { type: { kind: 'simple', name: 'INTEGER' } };
+        }
+        // ACTION::OK, ACTION::LookupOK: the system option type of FORM/PAGE.RUNMODAL results (N1a).
+        // A variable or field named Action (WITH, implicit record) still wins.
+        if (left.kind === 'ident' && !left.quoted && left.name.toUpperCase() === 'ACTION' && !this.visibleName('ACTION', scope, globals)) {
+          this.addRef(left, { kind: 'builtin', name: 'ACTION' });
+          return { type: ACTION_TYPE };
         }
         // Option member access (Type::Item, "Table".Field::Member)
         const lt = this.visit(e.left, scope, globals);
@@ -1047,21 +1094,21 @@ export class Binder {
     for (const section of this.node.sections) {
       if (section.kind === 'fields') {
         const fields = section.fields ?? [];
-        dup(fields, (f) => String(f.id), (f) => this.report('CAL0113', 'error', 'core', `Field number ${f.id} is used twice in ${kind} ${this.node.id}.`, f.idSpan));
-        dup(fields, (f) => f.name.trim().toUpperCase() || undefined, (f) => this.report('CAL0113', 'error', 'core', `Field name '${f.name}' is used twice in ${kind} ${this.node.id}.`, f.nameSpan));
+        dup(fields, (f) => String(f.id), (f) => this.report('CAL0113', 'warning', 'core', `Field number ${f.id} is used twice in ${kind} ${this.node.id}.`, f.idSpan));
+        dup(fields, (f) => f.name.trim().toUpperCase() || undefined, (f) => this.report('CAL0113', 'warning', 'core', `Field name '${f.name}' is used twice in ${kind} ${this.node.id}.`, f.nameSpan));
       }
       if (section.kind === 'code' && section.code) {
         const code = section.code;
-        dup(code.variables, (v) => v.name.name.toUpperCase() || undefined, (v) => this.report('CAL0113', 'error', 'core', `Global variable '${v.name.name}' is declared twice.`, v.name));
+        dup(code.variables, (v) => v.name.name.toUpperCase() || undefined, (v) => this.report('CAL0113', 'warning', 'core', `Global variable '${v.name.name}' is declared twice.`, v.name));
         dup(
           code.procedures.filter((p) => p.kind === 'procedure'),
           (p) => p.name.name.toUpperCase() || undefined,
-          (p) => this.report('CAL0113', 'error', 'core', `Procedure '${p.name.name}' is declared twice.`, p.name),
+          (p) => this.report('CAL0113', 'warning', 'core', `Procedure '${p.name.name}' is declared twice.`, p.name),
         );
         for (const p of code.procedures) {
           const names: { name: Identifier }[] = [...p.parameters, ...p.variables];
           if (p.returnName) names.push({ name: p.returnName });
-          dup(names, (v) => v.name.name.toUpperCase() || undefined, (v) => this.report('CAL0113', 'error', 'core', `'${v.name.name}' is declared twice in procedure '${p.name.name}' (parameters, local variables and return value share one scope).`, v.name));
+          dup(names, (v) => v.name.name.toUpperCase() || undefined, (v) => this.report('CAL0113', 'warning', 'core', `'${v.name.name}' is declared twice in procedure '${p.name.name}' (parameters, local variables and return value share one scope).`, v.name));
         }
       }
     }

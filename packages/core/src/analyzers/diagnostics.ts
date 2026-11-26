@@ -30,7 +30,8 @@ const HELP_BASE = 'https://github.com/TimBee706/C-AL_VS_Code_Analyzer/blob/main/
 /**
  * Core diagnostics (ANA-001/ANA-008): code-correctness rules cannot be configured away by rulesets.
  * Rules marked `configurable: 'any'` describe the project context (objects outside the export,
- * encoding, profile) and may be lowered or disabled.
+ * encoding, profile) and may be lowered or disabled. New checks (CAL0113–CAL0116, 0.3) start as
+ * configurable warnings and are raised to errors once validated against several real repositories.
  */
 export const CORE_RULES: readonly CoreRule[] = [
   { id: 'CAL0001', title: 'Invalid export structure', category: 'core', defaultSeverity: 'error' },
@@ -57,10 +58,10 @@ export const CORE_RULES: readonly CoreRule[] = [
   { id: 'CAL0110', title: 'EXIT with a value in a procedure without return value', category: 'core', defaultSeverity: 'error' },
   { id: 'CAL0111', title: 'Invalid indexing', category: 'core', defaultSeverity: 'error' },
   { id: 'CAL0112', title: 'Object name is ambiguous', category: 'core', defaultSeverity: 'error' },
-  { id: 'CAL0114', title: 'Procedure without return value used as a value', category: 'core', defaultSeverity: 'error' },
-  { id: 'CAL0115', title: 'Undeclared name close to a declared one (probable typo)', category: 'core', defaultSeverity: 'error' },
-  { id: 'CAL0116', title: 'Undeclared name in a table or codeunit', category: 'core', defaultSeverity: 'error' },
-  { id: 'CAL0113', title: 'Duplicate declaration (field number, field name, variable, procedure)', category: 'core', defaultSeverity: 'error' },
+  { id: 'CAL0114', title: 'Procedure without return value used as a value', category: 'core', defaultSeverity: 'warning', configurable: 'any' },
+  { id: 'CAL0115', title: 'Undeclared name close to a declared one (probable typo)', category: 'core', defaultSeverity: 'warning', configurable: 'any' },
+  { id: 'CAL0116', title: 'Undeclared name in a table or codeunit', category: 'core', defaultSeverity: 'warning', configurable: 'any' },
+  { id: 'CAL0113', title: 'Duplicate declaration (field number, field name, variable, procedure)', category: 'core', defaultSeverity: 'warning', configurable: 'any' },
   { id: 'CAL9001', title: 'Name not resolved by the current model (analysis boundary)', category: 'coverage', defaultSeverity: 'info' },
   { id: 'CAL9002', title: 'Section analysed structurally only (analysis boundary)', category: 'coverage', defaultSeverity: 'info' },
   { id: 'CAL9003', title: 'External/dynamic type: members not checked (analysis boundary)', category: 'coverage', defaultSeverity: 'info' },

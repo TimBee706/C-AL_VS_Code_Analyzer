@@ -451,7 +451,7 @@ class ExportScanner {
       if (inQuote) {
         if (c === '"') inQuote = false;
         else if (c === '\r' || c === '\n') inQuote = false; // never let a stray quote swallow lines
-      } else if (c === '"') inQuote = true;
+      } else if (c === '"' && depthBracket === 0) inQuote = true; // quotes inside [...] are text: InitValue=[!"#$...[\]^_{|}~] (N5)
       else if (c === '[') depthBracket++;
       else if (c === ']') depthBracket = Math.max(0, depthBracket - 1);
       else if (depthBracket === 0) {

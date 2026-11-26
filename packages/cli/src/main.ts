@@ -65,6 +65,7 @@ interface Options {
   noCache: boolean;
   /** Exit 2 when the project has no calconfig.json (no exploration mode in a gate). */
   requireConfig: boolean;
+  timings: boolean;
 }
 
 const IMPLEMENTED = ['init', 'doctor', 'check', 'symbols', 'build', 'rebuild', 'watch', 'rules', 'baseline'];
@@ -97,6 +98,7 @@ Options:
   --no-baseline            Ignore analysis.baseline and report every finding.
   --no-cache               Do not read or write the declaration cache (.calbuild/cache/).
   --require-config         Exit 2 if the project has no calconfig.json (instead of exploration mode).
+  --timings                Print the wall time per phase (cache load, parse, index, bind, cache save) to stderr.
   --warnings-as-errors     Fail the gate on warnings (rule severities stay unchanged).
   --strict-coverage        Fail the gate when coverage is partial.
   --show-info              Also print info-level diagnostics in text output (same as --severity info).
@@ -120,7 +122,7 @@ the objects compile or import; report wrong findings at
 https://github.com/TimBee706/C-AL_VS_Code_Analyzer/issues`;
 
 function parseArgs(argv: string[]): Options | { error: string } | 'help' | 'version' {
-  const o: Options = { project: process.cwd(), format: 'text', status: false, showInfo: false, rest: [], dryRun: false, noBaseline: false, noCache: false, requireConfig: false };
+  const o: Options = { project: process.cwd(), format: 'text', status: false, showInfo: false, rest: [], dryRun: false, noBaseline: false, noCache: false, requireConfig: false, timings: false };
   /** Values of a multi-value option: up to the next argument that starts with '--'. */
   const many = (i: number): [string[], number] => {
     const vals: string[] = [];
@@ -157,6 +159,9 @@ function parseArgs(argv: string[]): Options | { error: string } | 'help' | 'vers
         break;
       case '--require-config':
         o.requireConfig = true;
+        break;
+      case '--timings':
+        o.timings = true;
         break;
       case '--output': {
         const v = argv[++i];
@@ -557,7 +562,20 @@ async function run(argv: string[]): Promise<number> {
     : undefined;
   timer?.unref();
   const gate = { warningsAsErrors: o.warningsAsErrors, strictCoverage: o.strictCoverage };
+  // --timings: wall time per phase on stderr, to see where a run spends its time.
+  const marks: [string, number][] = [['start', performance.now()]];
+  const mark = (phase: string) => {
+    if (o.timings && marks[marks.length - 1][0] !== phase) marks.push([phase, performance.now()]);
+  };
+  if (o.timings) {
+    process.once('exit', () => {
+      marks.push(['end', performance.now()]);
+      const parts = marks.slice(0, -1).map(([n, t], i) => `${n} ${Math.round(marks[i + 1][1] - t)} ms`);
+      process.stderr.write(`timings: ${parts.join(', ')}; total ${Math.round(marks[marks.length - 1][1] - marks[0][1])} ms\n`);
+    });
+  }
   const onProgress = (p: { phase: string; done: number; total: number }) => {
+    mark(p.phase);
     if (o.format === 'text' && process.stderr.isTTY) process.stderr.write(`\r${p.phase} ${p.done}/${p.total}   `);
   };
 
@@ -569,6 +587,7 @@ async function run(argv: string[]): Promise<number> {
       return EXIT.ok;
     }
 
+    mark('cache-load');
     const cache = o.noCache ? undefined : DeclarationCache.load(o.project, loaded.config.build.directory, loaded.config.sources.encoding);
     let only: string[] | undefined;
     if (o.files) {
@@ -588,7 +607,9 @@ async function run(argv: string[]): Promise<number> {
 
     if (o.command === 'baseline') {
       const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: true });
+      mark('cache-save');
       cache?.save();
+      mark('output');
       if (process.stderr.isTTY && o.format === 'text') process.stderr.write('\r');
       const rel = o.output ?? loaded.config.analysis.baseline ?? DEFAULT_BASELINE_FILE;
       const file = path.resolve(o.project, rel);
@@ -607,7 +628,9 @@ async function run(argv: string[]): Promise<number> {
 
     if (o.command === 'check') {
       const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, only, declarationCache: cache, ignoreBaseline: o.noBaseline });
+      mark('cache-save');
       cache?.save();
+      mark('output');
       const { result, exitCode } = toBuildResult('check', analysis, gate, { packagesStatus: 'not-written' });
       if (process.stderr.isTTY && o.format === 'text') process.stderr.write('\r');
       if (o.format === 'json') process.stdout.write(JSON.stringify(filteredJson(result, o), null, 2) + '\n');
@@ -622,7 +645,9 @@ async function run(argv: string[]): Promise<number> {
       }
     }
     const { analysis, written } = await createSymbolPackages(o.project, { loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: o.noBaseline });
+    mark('cache-save');
     cache?.save();
+    mark('output');
     if (process.stderr.isTTY && o.format === 'text') process.stderr.write('\r');
     const command = o.command === 'symbols' ? 'symbols' : 'build';
     const { result, exitCode } = toBuildResult(command, analysis, gate, {
