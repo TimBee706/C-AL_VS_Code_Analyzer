@@ -129,11 +129,17 @@ export class CalParser {
     return undefined;
   }
 
-  /** `@1000` export id after a name. */
+  /** `@1000` export id after a name; automation events carry negative DISPIDs (`onreadystatechange@-609`). */
   private exportId(): number | undefined {
-    if (this.isPunct('@') && this.peek(1).kind === 'number') {
+    if (!this.isPunct('@')) return undefined;
+    if (this.peek(1).kind === 'number') {
       this.next();
       return Number(this.next().text);
+    }
+    if (this.isPunct('-', 1) && this.peek(2).kind === 'number') {
+      this.next();
+      this.next();
+      return -Number(this.next().text);
     }
     return undefined;
   }

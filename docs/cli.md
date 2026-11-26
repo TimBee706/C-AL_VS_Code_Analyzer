@@ -1,0 +1,197 @@
+# calcheck — command line reference
+
+`calcheck` is the command line part of **C/AL Workbench**: static analysis for C/AL text exports
+(Navision 4.0 to Dynamics NAV 2018). It checks exported objects for syntax errors, unknown fields and
+procedures, wrong argument counts and similar compile errors **before** you import them into the
+Classic client (C/SIDE). It needs no NAV database, no NAV installation and no network.
+
+> **calcheck is not the C/SIDE compiler.** It finds many compile errors early, but not all of them,
+> and it may occasionally report code that does compile. Always import and compile in C/SIDE before
+> you release. Please report wrong or missing findings at
+> <https://github.com/TimBee706/C-AL_VS_Code_Analyzer/issues> (an anonymised code snippet helps most).
+
+## Installation
+
+Requires **Node.js 22.12 or later** (`node --version`).
+
+| Where you run it | How |
+|---|---|
+| Integrated terminal in VS Code (also Copilot CLI / Claude Code started there) | Nothing to do: the C/AL Workbench extension puts `calcheck` on the terminal `PATH` (setting `calWorkbench.cli.addToTerminalPath`). Open a **new** terminal after installing the extension. |
+| Any shell, CI, agents outside VS Code | `npm install -g calcheck-<version>.tgz` (release artifact), then `calcheck --version`. |
+| Without installing | `node calcheck-<version>.cjs check …` (single-file release artifact), or **F1 → C/AL: Copy calcheck command line** in VS Code. |
+| From a source checkout | `npm ci && npm run build`, then `node packages/cli/dist/main.js …` |
+
+## Quick start
+
+```bash
+cd <export folder>                         # the folder with TAB*.txt, COD*.txt, ...
+calcheck init --target NAV40SP3            # writes calconfig.json (never overwrites)
+calcheck check                             # analyse everything
+calcheck check --files Table/TAB50000.txt Codeunit/COD50010.txt   # only what you changed
+```
+
+Profiles for `--target`: `NAV40`, `NAV40SP3`, `NAV50`, `NAV50SP1` (Classic only) and `NAV2009`,
+`NAV2009SP1`, `NAV2009R2`, `NAV2013`, `NAV2013R2`, `NAV2015`, `NAV2016`, `NAV2017`, `NAV2018`.
+
+## Commands
+
+| Command | What it does | Writes |
+|---|---|---|
+| `init` | Propose and write `calconfig.json` (`--target`, `--encoding`, `--dry-run`). | `calconfig.json` (only if absent) |
+| `doctor` | Check Node.js, configuration, sources, encoding, packages, write access. | nothing |
+| `check` | Analyse and report. The command for the edit → check loop. | declaration cache in `.calbuild/cache/` |
+| `build` | `check` + symbol packages (`.calpackages/`) + build report (`.calbuild/report.json`). | tool-owned folders |
+| `rebuild` | Delete only tool-owned output, then `build`. | tool-owned folders |
+| `symbols` | Write symbol packages; `--status` only reports their state. | `.calpackages/` |
+| `rules [<id>]` | Rule catalogue with the effective action for this project. | nothing |
+| `baseline` | Record all current findings in `cal.baseline.json` (or `--output`). | the baseline file |
+| `watch` | Re-run `check` on every change; `--format json` writes NDJSON (`calcheck-watch/1`). | like `check` |
+
+Source files are never modified by any command.
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `--project <dir>` | Project root with `calconfig.json` (default: current directory). |
+| `--format text\|json` | Text (default) or one JSON document on stdout. Progress and hints go to stderr. |
+| `--files <file>...` | `check` only: check these files. All other files still provide their declarations, so references into the rest of the project resolve. Unchanged files are taken from the declaration cache without parsing. Paths are relative to the current directory or the project, or absolute; comma-separated lists work too. |
+| `--severity error\|warning\|info` | Only print findings of at least this severity (default: warning). |
+| `--filter <glob>...` | Only print findings in files matching the globs, e.g. `"Table/TAB50*.txt"`. |
+| `--rule <id>...` | Only print findings of these rules, e.g. `CAL0101 CC0002`. |
+| `--no-baseline` | Ignore `analysis.baseline` and report every finding. |
+| `--no-cache` | Neither read nor write the declaration cache. |
+| `--warnings-as-errors` | Fail the gate on warnings (severities stay unchanged). |
+| `--strict-coverage` | Fail the gate when coverage is partial. |
+| `--show-info` | Same as `--severity info`. |
+| `--timeout <seconds>` | Abort after this time (exit 4). |
+| `--target`, `--encoding`, `--dry-run` | `init` options. |
+| `--output <file>` | `baseline`: file to write. |
+
+`--severity`, `--filter` and `--rule` only change **what is printed**. The exit code and the
+`summary` counters always cover the whole checked scope, so a filter can never turn a failing gate
+into a passing one.
+
+## Output
+
+Text output has one line per finding — the format of the `$calcheck` problem matcher in VS Code:
+
+```text
+Table/TAB5767.txt(97,81): error CAL0101: 'Cod' is not a field of Table 5401 "Item Variant" (TableRelation).
+Codeunit/COD50010.txt(12,7): warning CAL0102: Table 99999 is not part of the analysed files. ...
+
+FAILED (local static analysis) — 1 error(s), 1 warning(s), 0 info(s)
+Profile: NAV40SP3 · Files: 5270 discovered, 5270 parsed · Objects: 5270
+Coverage: partial · ...
+```
+
+Lines and columns are one-based. With `--format json` stdout holds one document:
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "command": "check",
+  "status": "failed",                 // passed | failed | cancelled | tool-error
+  "summary": { "errors": 1, "warnings": 1, "infos": 0 },
+  "diagnostics": [
+    {
+      "id": "CAL0101", "severity": "error", "category": "core",
+      "file": "Table/TAB5767.txt",
+      "range": { "start": { "line": 96, "character": 80 }, "end": { "line": 96, "character": 83 } },  // zero-based
+      "message": "...", "confidence": "certain", "helpUri": "https://..."
+    }
+  ],
+  "coverage": { "status": "partial", "filesDiscovered": 5270, "filesChecked": 2, "suppressedByBaseline": 0, ... },
+  "artifacts": { "packagesStatus": "not-written" }
+}
+```
+
+With output filters the JSON also contains `"shown"` (number of diagnostics after filtering).
+
+## Exit codes
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `0` | Passed: no errors (warnings allowed unless `--warnings-as-errors`). | — |
+| `1` | Gate failed: errors in the source code. | Fix the reported findings. |
+| `2` | Configuration, I/O or tool error (`calconfig.json`, ruleset, unknown `--files`). | Fix the configuration; **not** the C/AL code. `calcheck doctor` helps. |
+| `3` | Blocked policy action (e.g. output folder not owned by the tool). | Check the paths. |
+| `4` | Cancelled or `--timeout` reached. | Re-run, longer timeout. |
+
+## Fast checks of changed files
+
+A full check of a large database export (5000+ objects) takes some ten seconds to a minute. For
+quick feedback after an edit:
+
+1. Run `calcheck check` (or `build`) once. It fills the declaration cache
+   `.calbuild/cache/declarations.json`.
+2. After each change run `calcheck check --files <changed files>`. Only these files are parsed and
+   checked; declarations of the other files come from the cache (files that changed on disk are
+   parsed again automatically). The result contains `coverage.filesChecked`.
+
+The cache is safe to delete at any time; `--no-cache` disables it.
+
+## Less noise: rules, baseline, platform objects
+
+* **Objects outside the export** (`CAL0102`) are warnings. Typical causes: standard objects that were
+  not exported, objects of add-ons. Declare them in `calconfig.json` so they are known:
+
+  ```json
+  "platform": {
+    "objects": [
+      { "type": "Table", "ids": "1..49999" },
+      { "type": "Form", "id": 801 },
+      { "type": "Table", "name": "Some Add-on Table" }
+    ],
+    "functions": ["MYADDONFUNCTION"]
+  }
+  ```
+
+  System tables (ids ≥ 2000000000 such as `Object`, `Field`, `Session`, `Date`, `Integer`,
+  `Windows Language`, `AllObj`, …) are always known. `platform.functions` declares system functions
+  the built-in model does not know yet, so they are not reported as unknown names.
+* **Lower or disable a context rule** in `cal.ruleset.json` (referenced by `analysis.ruleset`):
+  `{ "rules": [{ "id": "CAL0102", "action": "None" }] }`. Rules about code correctness can be raised
+  but not lowered.
+* **Baseline** for a legacy code base: `calcheck baseline` records every current finding in
+  `cal.baseline.json`. Activate it with `"analysis": { "baseline": "cal.baseline.json" }`. From then
+  on only new findings are reported; the summary says how many were suppressed. A finding is matched
+  by rule, file and message (not by line), so edits elsewhere in the file keep it suppressed.
+* **Stricter gate:** unknown simple names are `CAL9001` infos by default (the built-in model is not
+  complete for every version). Raise them with `{ "id": "CAL9001", "action": "Error" }` once your
+  add-on functions are declared in `platform.functions`.
+
+## Encoding
+
+`sources.encoding` is `cp850` (OEM, what C/SIDE writes on Western European systems — the default)
+or `cp1252` (ANSI). Files that are detectably stored as UTF-8 are analysed as UTF-8 and reported with
+`CAL0008`: C/SIDE would import them with garbled umlauts, so convert them before importing.
+Keep CRLF line endings and the code page when editing exports.
+
+## Configuration reference (`calconfig.json`)
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "target": { "version": "NAV40SP3", "build": null },
+  "sources": {
+    "include": ["Table/**/*.txt", "Codeunit/**/*.txt"],   // globs relative to the project
+    "exclude": [".git/**"],
+    "encoding": "cp850"                                   // cp850 | cp1252
+  },
+  "packages": { "directory": ".calpackages" },
+  "build": { "directory": ".calbuild", "warningsAsErrors": false, "strictCoverage": false },
+  "analysis": {
+    "preset": "legacy-safe",           // legacy-safe | recommended | strict (optional cops)
+    "enabled": true,
+    "analyzers": ["CALCodeCop", "CALQualityCop"],
+    "ruleset": "cal.ruleset.json",     // optional
+    "baseline": "cal.baseline.json"    // optional
+  },
+  "platform": { "objects": [], "functions": [] }
+}
+```
+
+The JSON schema is `packages/vscode/schemas/calconfig.schema.json`; VS Code validates the file
+automatically when the extension is installed. Unknown keys are reported as configuration errors
+(exit 2), never silently ignored.

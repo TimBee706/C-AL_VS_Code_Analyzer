@@ -1,6 +1,6 @@
-# Kompatibilitätsmatrix RTC-Profile
+# Kompatibilitätsmatrix
 
-Stand: 25.11.2026 (S10, Version 0.1.0 Preview). Statuswerte nach Plan §3.2: `planned` · `experimental` ·
+Stand: 26.11.2026 (Version 0.2.0 Preview). Statuswerte nach Plan §3.2: `planned` · `experimental` ·
 `tested` · `verified`. Ein Status wird nur mit dokumentierten Fixtures/Tests angehoben.
 
 **Kein Profil ist `tested` oder `verified`.** Alle Funktionsbereiche sind implementiert und mit
@@ -10,6 +10,8 @@ Fixtures nicht als getestet ausgegeben – das ist der zentrale **Releaseblocker
 
 | Profil | Exportstruktur | Sprache | Built-ins | Trigger | Properties | Profilgates getestet | Fixtures |
 |---|---|---|---|---|---|---|---|
+| Navision 4.0 / 4.0 SP3 | experimental | experimental | experimental | experimental | experimental | Page, Query, DotNet gesperrt; Form/Dataport erlaubt | synthetisch (`s03-nav2009-classic`); erste Rückmeldungen aus einem echten 4.0-SP3-Projekt (5270 Objekte) in 0.2 eingearbeitet, aber keine Fixtures |
+| NAV 5.0 / 5.0 SP1 | experimental | experimental | experimental | experimental | experimental | wie Navision 4.0 | synthetisch (`s03-nav2009-classic`) |
 | NAV 2009 | experimental | experimental | experimental | experimental | experimental | wie NAV 2009 SP1 (kein eigener Test) | synthetisch (`s03-nav2009-classic`) |
 | NAV 2009 SP1 | experimental | experimental | experimental | experimental | experimental | DotNet gesperrt | synthetisch (`s03-nav2009-classic`) |
 | NAV 2009 R2 | experimental | experimental | experimental | experimental | experimental | DotNet, Query gesperrt, Form/Dataport erlaubt | synthetisch (`s03-nav2009-classic`, eigenes Profil im Fixture) |
@@ -25,7 +27,7 @@ Fixtures nicht als getestet ausgegeben – das ist der zentrale **Releaseblocker
 - **Sprache** (S04–S05): vollständiger C/AL-Parser mit Fehlererholung und Analysegrenzen gegen Tiefe/Länge (S10-Fuzzing), Binder mit `WITH`, Shadowing, `LOCAL`, Typprüfungen CAL0105–CAL0111.
 - **Built-ins** (S05): Katalog `baseline-0.3` mit Aritäten für Record-, Objekt- und globale Funktionen; Parametertypen nicht modelliert (keine Signaturhilfe für Built-ins).
 - **Trigger** (S04): implizites `Rec`/`xRec`, Datenelement-Records, `CurrReport`, Request-Page/-Form.
-- **Properties** (S03, S05): statische Objektverweise (SourceTable, RunObject, …), einfache `TableRelation`; bedingte Relationen bleiben Analysegrenze.
+- **Properties** (S03, S05, 0.2): statische Objektverweise (SourceTable, RunObject, LookupFormID, …), `TableRelation` mit `WHERE`-Filtern und `IF … ELSE`-Ketten; nicht verstandene Relationen bleiben Analysegrenze. Systemtabellen (Ids ab 2000000000) sind bekannt, ihre Felder aber nicht modelliert.
 
 ## Bekannte Grenzen (profilübergreifend)
 - Keine Buildnummern-Feinheiten: `target.build` wird gespeichert, verändert aber noch kein Verhalten.

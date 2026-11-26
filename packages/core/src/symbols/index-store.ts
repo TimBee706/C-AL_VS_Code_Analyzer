@@ -1,5 +1,6 @@
 import type { ObjectType } from '../export-parser/model';
 import { objectKey, ObjectSymbol } from './model';
+import { ExternalObjects } from '../platform-model/system-objects';
 
 /** In-memory object index of one project context (WS-011: never shared across projects). */
 export class ProjectIndex {
@@ -7,6 +8,10 @@ export class ProjectIndex {
   private readonly byName = new Map<string, ObjectSymbol[]>();
   /** Identities declared more than once (WS-004). Not resolvable. */
   readonly duplicates = new Map<string, ObjectSymbol[]>();
+  /** Objects known to exist outside the export (system tables, calconfig.json platform.objects). */
+  external = new ExternalObjects();
+  /** Additional system function names from calconfig.json (platform.functions), upper-cased. */
+  extraFunctions: ReadonlySet<string> = new Set();
 
   add(o: ObjectSymbol): void {
     const dup = this.duplicates.get(o.key);

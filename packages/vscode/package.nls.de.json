@@ -1,5 +1,5 @@
 {
-  "command.setupProject": "Projekt einrichten",
+  "command.setupProject": "calconfig.json anlegen (Projekt einrichten)",
   "command.createSymbolPackages": "Symbolpakete erstellen",
   "command.rebuildSymbolPackages": "Symbolpakete neu erstellen",
   "command.showSymbolStatus": "Symbolstatus anzeigen",
@@ -17,5 +17,7 @@
   "command.rebuildProject": "Projekt vollständig neu bauen",
   "command.openBuildReport": "Buildbericht öffnen",
   "command.configureDefaultBuildTask": "calcheck als Standard-Buildtask verwenden",
-  "config.statusBar": "Projektzustand (Profil, Einschränkungen) in der Statusleiste anzeigen."
+  "config.statusBar": "Projektzustand (Profil, Einschränkungen) in der Statusleiste anzeigen.",
+  "command.copyCliCommand": "calcheck-Befehlszeile kopieren (für Agenten außerhalb von VS Code)",
+  "config.cliPath": "Stellt die mitgelieferte calcheck-CLI in integrierten Terminals über PATH bereit, damit dort laufende Agenten (GitHub Copilot CLI, Claude Code, ...) `calcheck` aufrufen können. Benötigt Node.js 22.12 oder neuer."
 }

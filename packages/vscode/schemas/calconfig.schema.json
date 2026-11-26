@@ -20,6 +20,10 @@
       "properties": {
         "version": {
           "enum": [
+            "NAV40",
+            "NAV40SP3",
+            "NAV50",
+            "NAV50SP1",
             "NAV2009",
             "NAV2009SP1",
             "NAV2009R2",
@@ -31,7 +35,7 @@
             "NAV2018",
             null
           ],
-          "description": "NAV version (RTC profile) that produced the exports. Must be confirmed for a complete build."
+          "description": "NAV version that produced the exports: Classic-only (NAV40, NAV40SP3, NAV50, NAV50SP1) or RTC generation (NAV2009 \u2026 NAV2018). Must be confirmed for a complete build."
         },
         "build": {
           "type": [
@@ -61,9 +65,10 @@
         },
         "encoding": {
           "enum": [
-            "cp850"
+            "cp850",
+            "cp1252"
           ],
-          "description": "Encoding of the export files. Only CP850 is supported in this release."
+          "description": "Code page of the export files: cp850 (OEM, default of C/SIDE text exports) or cp1252 (ANSI). Files detected as UTF-8 are analysed as UTF-8 and reported with CAL0008."
         }
       }
     },
@@ -122,7 +127,87 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "Relative path of the project ruleset (cal.ruleset.json)."
+        },
+        "baseline": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Relative path of a baseline file created with 'calcheck baseline'. Findings recorded there are not reported again."
+        }
+      }
+    },
+    "platform": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Objects and system functions that exist in the database or platform but not in the analysed export files. System tables (ids 2000000000 and above, e.g. Object, Field, Session) are always known.",
+      "properties": {
+        "objects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "Table",
+                  "Codeunit",
+                  "Page",
+                  "Form",
+                  "Report",
+                  "XMLport",
+                  "MenuSuite",
+                  "Dataport",
+                  "Query"
+                ]
+              },
+              "id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "ids": {
+                "type": "string",
+                "pattern": "^\\s*\\d+\\s*\\.\\.\\s*\\d+\\s*$",
+                "description": "Inclusive id range, e.g. \"1..49999\"."
+              },
+              "name": {
+                "type": "string"
+              },
+              "comment": {
+                "type": "string"
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "id"
+                ]
+              },
+              {
+                "required": [
+                  "ids"
+                ]
+              },
+              {
+                "required": [
+                  "name"
+                ]
+              }
+            ]
+          }
+        },
+        "functions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "description": "Additional system function names (e.g. from add-ons) that are not reported as unknown."
         }
       }
     }

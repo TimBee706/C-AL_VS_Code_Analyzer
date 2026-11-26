@@ -144,6 +144,44 @@ writeFileSync(cliFile, readFileSync(outputs.cli));
 chmodSync(cliFile, 0o755);
 writeFileSync(path.join(out, NOTICES), n.text);
 
+// 1b. the same CLI as an npm package tarball: `npm install -g calcheck-<version>.tgz` puts
+// `calcheck` on the PATH for agents outside VS Code (GitHub Copilot CLI, Claude Code, CI).
+{
+  const dir = path.join(out, '.npm-cli');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'calcheck.cjs'), readFileSync(outputs.cli));
+  chmodSync(path.join(dir, 'calcheck.cjs'), 0o755);
+  if (existsSync(path.join(REPO, 'LICENSE'))) writeFileSync(path.join(dir, 'LICENSE'), readFileSync(path.join(REPO, 'LICENSE')));
+  writeFileSync(path.join(dir, NOTICES), n.text);
+  writeFileSync(path.join(dir, 'README.md'), readFileSync(path.join(REPO, 'docs', 'cli.md'), 'utf8'));
+  const root = pkg('.');
+  writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify(
+      {
+        name: 'calcheck',
+        version,
+        description: 'calcheck — static analysis for C/AL text exports (Navision 4.0 to NAV 2018). Part of C/AL Workbench.',
+        license: root.license,
+        bin: { calcheck: 'calcheck.cjs' },
+        files: ['calcheck.cjs', 'LICENSE', NOTICES, 'README.md'],
+        engines: { node: '>=22.12.0' },
+        repository: root.repository,
+        homepage: root.homepage,
+        bugs: root.bugs,
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+  const npmCli = process.env.npm_execpath;
+  const packed = npmCli
+    ? spawnSync(process.execPath, [npmCli, 'pack', '--pack-destination', out], { cwd: dir, encoding: 'utf8' })
+    : spawnSync('npm', ['pack', '--pack-destination', out], { cwd: dir, encoding: 'utf8', shell: process.platform === 'win32' });
+  if (packed.status !== 0) fail([`npm pack failed: ${packed.stderr || packed.stdout}`]);
+  rmSync(dir, { recursive: true, force: true });
+}
+
 // 2. VSIX from the regular extension build (dist/ of packages/vscode)
 const license = existsSync(path.join(REPO, 'LICENSE'));
 if (license && (!existsSync(path.join(VSCODE, 'LICENSE')) || readFileSync(path.join(VSCODE, 'LICENSE'), 'utf8') !== readFileSync(path.join(REPO, 'LICENSE'), 'utf8'))) fail(['packages/vscode/LICENSE must be a copy of LICENSE']);

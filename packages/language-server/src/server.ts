@@ -58,9 +58,20 @@ let workspaceFolders: string[] = [];
 
 const log = (m: string) => connection.console.log(`[C/AL] ${m}`);
 
-/** VS Code-style URI for a file system path, so diagnostics and documents share one URI. */
+/**
+ * URIs the client used for open documents, by path key. Clients spell file URIs differently
+ * (`file:///F:/x` vs `file:///f%3A/x`); diagnostics must use the client's spelling, otherwise a
+ * client sees every finding twice: once for its document and once for the "disk" URI.
+ */
+const clientUris = new Map<string, string>();
+/** Spelling of the workspace folder URIs (`file:///F:/` without percent-encoding the colon). */
+let rawDriveLetters = false;
+
 function uriFor(absolutePath: string): string {
-  return URI.file(absolutePath).toString();
+  const known = clientUris.get(pathKey(absolutePath));
+  if (known) return known;
+  const uri = URI.file(absolutePath).toString();
+  return rawDriveLetters ? uri.replace(/^file:\/\/\/([a-z])%3A/i, (_m, d: string) => `file:///${d.toUpperCase()}:`) : uri;
 }
 
 function keyOfUri(uri: string): string | undefined {
@@ -155,6 +166,8 @@ class Project {
     this.analysedOverlayText = new Map([...ov].map(([k, v]) => [k, v.text]));
     this.filesByKey = new Map(analysis.files.filter((f) => f.file.path).map((f) => [pathKey(f.file.path!), f]));
     this.publish(analysis, new Map([...ov.values()].map((o) => [o.uri, o.version])));
+    const s = this.summary();
+    void connection.sendNotification('calWorkbench/analysisFinished', { root: this.root, snapshotId: analysis.snapshotId, durationMs: Date.now() - started, coverage: analysis.coverage, summary: s });
     log(
       `${this.root}: ${analysis.coverage.filesDiscovered} files, ${analysis.coverage.objectsIndexed} objects in ${Date.now() - started} ms, ${this.parseCache.hits - hitsBefore} parses reused (snapshot ${analysis.snapshotId}, coverage ${analysis.coverage.status})`,
     );
@@ -174,6 +187,24 @@ class Project {
     // deleted, renamed or newly excluded files: clear stale diagnostics (WS-012)
     for (const uri of this.published) if (!byUri.has(uri)) connection.sendDiagnostics({ uri, diagnostics: [] });
     this.published = new Set(byUri.keys());
+  }
+
+  get isRunning(): boolean {
+    return !!this.running || !!this.timer;
+  }
+
+  summary(): { errors: number; warnings: number; infos: number } | undefined {
+    const d = this.current?.diagnostics;
+    if (!d) return undefined;
+    return { errors: d.filter((x) => x.severity === 'error').length, warnings: d.filter((x) => x.severity === 'warning').length, infos: d.filter((x) => x.severity === 'info').length };
+  }
+
+  /** Clears diagnostics published under a URI spelling that is no longer used. */
+  forgetUri(uri: string): void {
+    if (!this.published.has(uri)) return;
+    connection.sendDiagnostics({ uri, diagnostics: [] });
+    this.published.delete(uri);
+    this.schedule();
   }
 
   clear(): void {
@@ -293,6 +324,7 @@ async function referenceAt(uri: string, position: { line: number; character: num
 connection.onInitialize((params: InitializeParams): InitializeResult => {
   const folders = params.workspaceFolders?.map((f) => f.uri) ?? (params.rootUri ? [params.rootUri] : []);
   workspaceFolders = folders.map((u) => URI.parse(u)).filter((u) => u.scheme === 'file').map((u) => u.fsPath);
+  rawDriveLetters = folders.some((u) => /^file:\/\/\/[A-Za-z]:/.test(u));
   const init = params.initializationOptions as { debounceMs?: number } | undefined;
   if (typeof init?.debounceMs === 'number' && init.debounceMs >= 0) debounceMs = init.debounceMs;
   const supportsFolders = !!params.capabilities.workspace?.workspaceFolders;
@@ -325,11 +357,36 @@ connection.onInitialized(() => {
   });
 });
 
-connection.onRequest('calWorkbench/reanalyze', async () => {
-  await Promise.all([...projects.values()].map((p) => p.run()));
+const projectStatus = () =>
+  [...projects.values()].map((p) => ({ root: p.root, running: p.isRunning, snapshotId: p.current?.snapshotId, coverage: p.current?.coverage, summary: p.summary() }));
+
+/**
+ * Re-analyse all projects. `{ "wait": false }` returns at once with `status: "started"`; the
+ * end of each run is announced with the notification `calWorkbench/analysisFinished`, and
+ * `calWorkbench/status` answers the current state at any time. Without parameters (or with
+ * `wait: true`) the request answers when the analysis is done (0.1 behaviour).
+ */
+connection.onRequest('calWorkbench/reanalyze', async (params?: { wait?: boolean }) => {
+  const runs = Promise.all([...projects.values()].map((p) => p.run()));
+  if (params && params.wait === false) {
+    void runs;
+    return { status: 'started', projects: projectStatus() };
+  }
+  await runs;
   return [...projects.values()].map((p) => ({ root: p.root, snapshotId: p.current?.snapshotId, coverage: p.current?.coverage }));
 });
 
+connection.onRequest('calWorkbench/status', () => ({ toolVersion: TOOL_VERSION, projects: projectStatus() }));
+
+documents.onDidOpen((e) => {
+  const u = URI.parse(e.document.uri);
+  if (u.scheme !== 'file') return;
+  const key = pathKey(u.fsPath);
+  const before = clientUris.get(key);
+  clientUris.set(key, e.document.uri);
+  // a previous publish under another spelling of the same file must not linger
+  if (before !== e.document.uri) projectForUri(e.document.uri)?.forgetUri(before ?? URI.file(u.fsPath).toString());
+});
 documents.onDidChangeContent((e) => projectForUri(e.document.uri)?.schedule());
 documents.onDidClose((e) => projectForUri(e.document.uri)?.schedule());
 

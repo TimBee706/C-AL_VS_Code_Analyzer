@@ -1,2 +1,2 @@
 /** Tool version; CLI, language server and extension are released together (ADR-0002). */
-export const TOOL_VERSION = '0.1.0';
+export const TOOL_VERSION = '0.2.0';

@@ -1,13 +1,20 @@
 #!/usr/bin/env node
 import { accessSync, constants as fsConstants, existsSync, readFileSync, watch as fsWatch, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
+import picomatch from 'picomatch';
 import {
   AnalysisCancelledError,
   analyzeProject,
   BuildResult,
   CONFIG_FILE,
   CORE_RULES,
+  createBaseline,
   createSymbolPackages,
+  DeclarationCache,
+  DEFAULT_BASELINE_FILE,
+  isSupportedEncoding,
+  SUPPORTED_ENCODINGS,
+  writeBaseline,
   discoverSources,
   detectUtf8Suspicion,
   findProfile,
@@ -17,6 +24,7 @@ import {
   EXIT,
   LineMap,
   loadConfig,
+  pathKey,
   locateConfigProblem,
   PackageLockedError,
   PackagePolicyError,
@@ -42,48 +50,120 @@ interface Options {
   dryRun: boolean;
   /** Abort after this many seconds (exit 4). */
   timeoutSec?: number;
+  /** `check --files a b`: check only these files (paths relative to the current directory or absolute). */
+  files?: string[];
+  /** Only print diagnostics of at least this severity. */
+  severity?: 'error' | 'warning' | 'info';
+  /** Only print diagnostics of files matching these globs (relative to the project). */
+  filter?: string[];
+  /** Only print diagnostics with these rule ids. */
+  rules?: string[];
+  noBaseline: boolean;
+  /** `baseline --output <file>`, `init --encoding`. */
+  output?: string;
+  encoding?: string;
+  noCache: boolean;
 }
 
-const IMPLEMENTED = ['init', 'doctor', 'check', 'symbols', 'build', 'rebuild', 'watch', 'rules'];
+const IMPLEMENTED = ['init', 'doctor', 'check', 'symbols', 'build', 'rebuild', 'watch', 'rules', 'baseline'];
 
-const HELP = `calcheck ${TOOL_VERSION} — database-free static analysis for C/AL text exports
+const HELP = `calcheck ${TOOL_VERSION} — static analysis for C/AL text exports (Navision 4.0 to NAV 2018)
 
 Usage: calcheck <command> [options]
 
 Commands:
-  init             Create calconfig.json for the export folder (--target <profile>, --dry-run). Never overwrites.
-  doctor           Check environment, configuration, sources, encoding and package state.
-  check            Analyse the project from disk; does not write symbol packages.
-  symbols          Create/update symbol packages (.calpackages/). --status shows package state.
-  build            Create symbol packages and write the build report (.calbuild/report.json).
-  rebuild          Delete only tool-owned package/build output, then build.
-  watch            Re-run 'check' on every change; --format json writes NDJSON events (calcheck-watch/1).
-  rules [list|<id>] List all rules with their effective action for this project (or one rule).
+  init               Create calconfig.json (--target <profile>, --encoding, --dry-run). Never overwrites.
+  doctor             Check environment, configuration, sources, encoding and package state.
+  check              Analyse the project and report diagnostics. Writes nothing except the cache.
+  build              check + symbol packages (.calpackages/) + build report (.calbuild/report.json).
+  rebuild            Delete only tool-owned output (.calpackages/, .calbuild/), then build.
+  symbols            Create/update symbol packages. --status shows package state without writing.
+  watch              Re-run 'check' on every change; --format json writes NDJSON (calcheck-watch/1).
+  rules [<id>]       List all rules with their effective action (or show one rule).
+  baseline           Record all current findings in a baseline file (default ${DEFAULT_BASELINE_FILE}),
+                     so later checks only report new findings. Activate it in calconfig.json:
+                     "analysis": { "baseline": "${DEFAULT_BASELINE_FILE}" }.
 
 Options:
-  --project <dir>        Project root containing calconfig.json (default: current directory).
-  --format text|json     Output format. JSON goes to stdout only; logs go to stderr.
-  --warnings-as-errors   Fail the gate on warnings (does not change rule severities).
-  --strict-coverage      Fail the gate when coverage is partial.
-  --show-info            Also print info-level diagnostics in text output.
-  --status               With 'symbols': report package status without writing.
-  --target <profile>     With 'init': NAV version of the exports (${PROFILES.map((p) => p.id).join(', ')}).
-  --dry-run              With 'init': print the proposed calconfig.json without writing it.
-  --timeout <seconds>    Abort check/symbols/build/rebuild after this time (exit 4).
-  --version, -v          Print the tool version.
-  --help, -h             Show this help.
+  --project <dir>          Project root containing calconfig.json (default: current directory).
+  --format text|json       Output format. JSON goes to stdout only; progress/logs go to stderr.
+  --files <file>...        check: only check these files; the rest of the project is still used
+                           to resolve references (declarations come from the cache when unchanged).
+  --severity <level>       Only print diagnostics of at least this severity: error, warning, info.
+  --filter <glob>...       Only print diagnostics of files matching the globs (e.g. "Table/TAB50*.txt").
+  --rule <id>...           Only print diagnostics with these rule ids (e.g. CAL0101 CC0002).
+  --no-baseline            Ignore analysis.baseline and report every finding.
+  --no-cache               Do not read or write the declaration cache (.calbuild/cache/).
+  --warnings-as-errors     Fail the gate on warnings (rule severities stay unchanged).
+  --strict-coverage        Fail the gate when coverage is partial.
+  --show-info              Also print info-level diagnostics in text output (same as --severity info).
+  --status                 With 'symbols': report package status without writing.
+  --target <profile>       With 'init': NAV version of the exports (${PROFILES.map((p) => p.id).join(', ')}).
+  --encoding <code page>   With 'init': code page of the exports (${SUPPORTED_ENCODINGS.join(', ')}; default cp850).
+  --output <file>          With 'baseline': file to write (default: analysis.baseline or ${DEFAULT_BASELINE_FILE}).
+  --dry-run                With 'init': print the proposed calconfig.json without writing it.
+  --timeout <seconds>      Abort check/symbols/build/rebuild after this time (exit 4).
+  --version, -v            Print the tool version.
+  --help, -h               Show this help.
 
-Exit codes: 0 success · 1 source/analysis gate failed · 2 configuration/I/O/tool error ·
-            3 blocked policy action · 4 cancelled.
+Text output: one line per finding, "<file>(<line>,<column>): <severity> <rule>: <message>",
+             then a summary. Filters (--severity, --filter, --rule) only change what is printed;
+             the exit code always reflects the whole checked scope.
+Exit codes:  0 passed · 1 errors found (gate failed) · 2 configuration/I/O/tool error ·
+             3 blocked policy action · 4 cancelled/timeout.
 
-This tool performs local static analysis only. It does not compile NAV objects and does not
-replace verification by the Microsoft C/SIDE compiler.`;
+calcheck is a static analyser, not the C/SIDE compiler. A passed check does not guarantee that
+the objects compile or import; report wrong findings at
+https://github.com/TimBee706/C-AL_VS_Code_Analyzer/issues`;
 
 function parseArgs(argv: string[]): Options | { error: string } | 'help' | 'version' {
-  const o: Options = { project: process.cwd(), format: 'text', status: false, showInfo: false, rest: [], dryRun: false };
+  const o: Options = { project: process.cwd(), format: 'text', status: false, showInfo: false, rest: [], dryRun: false, noBaseline: false, noCache: false };
+  /** Values of a multi-value option: up to the next argument that starts with '--'. */
+  const many = (i: number): [string[], number] => {
+    const vals: string[] = [];
+    let j = i + 1;
+    while (j < argv.length && !argv[j].startsWith('--')) vals.push(argv[j++]);
+    return [vals, j - 1];
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     switch (a) {
+      case '--files':
+      case '--filter':
+      case '--rule': {
+        const [vals, next] = many(i);
+        if (!vals.length) return { error: `${a} requires at least one value.` };
+        const list = vals.flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean);
+        if (a === '--files') o.files = [...(o.files ?? []), ...list];
+        else if (a === '--filter') o.filter = [...(o.filter ?? []), ...list];
+        else o.rules = [...(o.rules ?? []), ...list.map((r) => r.toUpperCase())];
+        i = next;
+        break;
+      }
+      case '--severity': {
+        const v = argv[++i];
+        if (v !== 'error' && v !== 'warning' && v !== 'info') return { error: "--severity must be 'error', 'warning' or 'info'." };
+        o.severity = v;
+        break;
+      }
+      case '--no-baseline':
+        o.noBaseline = true;
+        break;
+      case '--no-cache':
+        o.noCache = true;
+        break;
+      case '--output': {
+        const v = argv[++i];
+        if (!v) return { error: '--output requires a file name.' };
+        o.output = v;
+        break;
+      }
+      case '--encoding': {
+        const v = argv[++i];
+        if (!v || !isSupportedEncoding(v)) return { error: `--encoding must be one of ${SUPPORTED_ENCODINGS.join(', ')}.` };
+        o.encoding = v.toLowerCase();
+        break;
+      }
       case '-h':
       case '--help':
         return 'help';
@@ -140,21 +220,43 @@ function parseArgs(argv: string[]): Options | { error: string } | 'help' | 'vers
 
 const log = (msg: string) => process.stderr.write(`${msg}\n`);
 
-function printText(result: BuildResult, showInfo: boolean): void {
+const RANK = { hidden: 0, info: 1, warning: 2, error: 3 } as const;
+
+/** Output filters (--severity, --filter, --rule); they never change the gate. */
+function outputFilter(o: Options): (d: BuildResult['diagnostics'][number]) => boolean {
+  const min = RANK[o.severity ?? (o.showInfo ? 'info' : 'warning')];
+  const glob = o.filter?.length ? picomatch(o.filter.map((g) => g.replace(/\\/g, '/')), { nocase: true, dot: true }) : undefined;
+  const rules = o.rules?.length ? new Set(o.rules) : undefined;
+  return (d) => d.severity !== 'hidden' && RANK[d.severity] >= min && (!glob || glob(d.file)) && (!rules || rules.has(d.id.toUpperCase()));
+}
+
+/** JSON result with the output filters applied to `diagnostics`; `summary` still covers everything. */
+function filteredJson(result: BuildResult, o: Options): BuildResult & { shown?: number } {
+  if (!o.severity && !o.filter?.length && !o.rules?.length) return result;
+  const keep = outputFilter({ ...o, severity: o.severity ?? 'info' });
+  const diagnostics = result.diagnostics.filter(keep);
+  return { ...result, diagnostics, shown: diagnostics.length };
+}
+
+function printText(result: BuildResult, o: Options): void {
   const out: string[] = [];
+  const keep = outputFilter(o);
+  let shown = 0;
   for (const d of result.diagnostics) {
-    if (d.severity === 'hidden') continue;
-    if (d.severity === 'info' && !showInfo) continue;
+    if (!keep(d)) continue;
+    shown++;
     out.push(formatTextDiagnostic(d));
   }
   for (const p of result.configProblems) out.push(`calconfig.json: error ${p.path || '(root)'}: ${p.message}`);
   const c = result.coverage;
   out.push('');
   out.push(
-    `${result.status === 'passed' ? 'PASSED' : 'FAILED'} (local static analysis) — ${result.summary.errors} error(s), ${result.summary.warnings} warning(s), ${result.summary.infos} info(s)`,
+    `${result.status === 'passed' ? 'PASSED' : 'FAILED'} (local static analysis) — ${result.summary.errors} error(s), ${result.summary.warnings} warning(s), ${result.summary.infos} info(s)` +
+      (shown !== result.diagnostics.filter((d) => d.severity !== 'hidden').length ? ` · ${shown} shown` : '') +
+      (c.suppressedByBaseline ? ` · ${c.suppressedByBaseline} known finding(s) suppressed by baseline` : ''),
   );
   out.push(
-    `Profile: ${result.targetProfile}${c.profileConfirmed ? '' : ' (not confirmed: exploration mode)'} · Files: ${c.filesDiscovered} discovered, ${c.filesParsed} parsed · Objects: ${c.objectsIndexed}`,
+    `Profile: ${result.targetProfile}${c.profileConfirmed ? '' : ' (not confirmed: exploration mode)'} · Files: ${c.filesDiscovered} discovered, ${c.filesParsed} parsed${c.filesChecked !== c.filesDiscovered ? `, ${c.filesChecked} checked (--files)` : ''} · Objects: ${c.objectsIndexed}`,
   );
   out.push(
     `Coverage: ${c.status} · extraction gaps ${c.extractionGaps} · unsupported constructs ${c.unsupportedConstructs} · missing external metadata ${c.missingExternalMetadata} · unresolved names ${c.unresolvedNames} · unresolved static references ${c.unresolvedStaticReferences}`,
@@ -204,6 +306,7 @@ function init(o: Options): number {
     return toolError(o, `init requires --target <profile> naming the NAV version of the exports: ${PROFILES.map((p) => p.id).join(', ')}.`, EXIT.toolError);
   }
   const { config, folders } = proposeConfig(o.project, profile.id);
+  if (o.encoding) config.sources.encoding = o.encoding as typeof config.sources.encoding;
   const text = JSON.stringify(config, null, 2) + '\n';
   if (!o.dryRun) writeFileSync(configPath, text, { flag: 'wx' });
   if (o.format === 'json') {
@@ -211,7 +314,7 @@ function init(o: Options): number {
   } else {
     process.stdout.write(`${o.dryRun ? 'Would create' : 'Created'} ${configPath} for ${profile.displayName} (${folders.length} source folder(s) detected):\n\n${text}`);
     if (!folders.length) log('calcheck: no export folder detected; sources.include stays **/*.txt. Narrow it to the object folders.');
-    if (!o.dryRun) log("Next: calcheck build. In VS Code, set files.encoding to cp850 for this folder ('C/AL: Projekt einrichten' does that).");
+    if (!o.dryRun) log(`Next: calcheck check. In VS Code, set files.encoding to ${config.sources.encoding} for this folder ('C/AL: Create calconfig.json' does that).`);
   }
   return EXIT.ok;
 }
@@ -320,7 +423,7 @@ async function watchProject(o: Options): Promise<number> {
         if (o.format === 'json') emit({ event: 'result', run: n, exitCode, result });
         else {
           process.stdout.write(`\n[run ${n} · ${new Date().toLocaleTimeString()}]\n`);
-          printText(result, o.showInfo);
+          printText(result, o);
         }
       }
     } catch (e) {
@@ -445,12 +548,49 @@ async function run(argv: string[]): Promise<number> {
       return EXIT.ok;
     }
 
+    const cache = o.noCache ? undefined : DeclarationCache.load(o.project, loaded.config.build.directory, loaded.config.sources.encoding);
+    let only: string[] | undefined;
+    if (o.files) {
+      if (o.command !== 'check') return toolError(o, '--files is only supported by check.', EXIT.toolError);
+      const discovered = discoverSources(o.project, loaded.config).files;
+      const known = new Map(discovered.map((f) => [pathKey(f.absolutePath), f.absolutePath]));
+      only = [];
+      const unknown: string[] = [];
+      for (const f of o.files) {
+        const candidates = path.isAbsolute(f) ? [f] : [path.resolve(process.cwd(), f), path.resolve(o.project, f)];
+        const hit = candidates.map((c) => known.get(pathKey(c))).find(Boolean);
+        if (hit) only.push(hit);
+        else unknown.push(f);
+      }
+      if (unknown.length) return toolError(o, `Not a source file of this project (check sources.include in calconfig.json): ${unknown.join(', ')}`, EXIT.toolError);
+    }
+
+    if (o.command === 'baseline') {
+      const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: true });
+      cache?.save();
+      if (process.stderr.isTTY && o.format === 'text') process.stderr.write('\r');
+      const rel = o.output ?? loaded.config.analysis.baseline ?? DEFAULT_BASELINE_FILE;
+      const file = path.resolve(o.project, rel);
+      const content = createBaseline(analysis.diagnostics);
+      writeBaseline(file, content);
+      const findings = content.entries.reduce((n, e) => n + e.count, 0);
+      const active = loaded.config.analysis.baseline && path.resolve(o.project, loaded.config.analysis.baseline) === file;
+      if (o.format === 'json') {
+        process.stdout.write(JSON.stringify({ schemaVersion: 1, command: 'baseline', status: 'created', toolVersion: TOOL_VERSION, path: file, findings, entries: content.entries.length, active: !!active }, null, 2) + '\n');
+      } else {
+        process.stdout.write(`Baseline written: ${file} (${findings} finding(s) in ${content.entries.length} entr${content.entries.length === 1 ? 'y' : 'ies'}).\n`);
+        if (!active) log(`calcheck: activate it in calconfig.json: "analysis": { "baseline": "${path.relative(o.project, file).replace(/\\/g, '/')}" }`);
+      }
+      return EXIT.ok;
+    }
+
     if (o.command === 'check') {
-      const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress });
+      const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, only, declarationCache: cache, ignoreBaseline: o.noBaseline });
+      cache?.save();
       const { result, exitCode } = toBuildResult('check', analysis, gate, { packagesStatus: 'not-written' });
       if (process.stderr.isTTY && o.format === 'text') process.stderr.write('\r');
-      if (o.format === 'json') process.stdout.write(JSON.stringify(result, null, 2) + '\n');
-      else printText(result, o.showInfo);
+      if (o.format === 'json') process.stdout.write(JSON.stringify(filteredJson(result, o), null, 2) + '\n');
+      else printText(result, o);
       return exitCode;
     }
 
@@ -458,7 +598,8 @@ async function run(argv: string[]): Promise<number> {
       removeToolOwnedDirectory(o.project, loaded.config.packages.directory);
       removeToolOwnedDirectory(o.project, loaded.config.build.directory);
     }
-    const { analysis, written } = await createSymbolPackages(o.project, { loaded, signal: controller.signal, onProgress });
+    const { analysis, written } = await createSymbolPackages(o.project, { loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: o.noBaseline });
+    cache?.save();
     if (process.stderr.isTTY && o.format === 'text') process.stderr.write('\r');
     const command = o.command === 'symbols' ? 'symbols' : 'build';
     const { result, exitCode } = toBuildResult(command, analysis, gate, {
@@ -466,8 +607,8 @@ async function run(argv: string[]): Promise<number> {
       packagesDirectory: path.relative(o.project, written.directory) || '.',
     });
     if (command === 'build') result.artifacts.reportPath = path.relative(o.project, writeBuildReport(o.project, loaded, result));
-    if (o.format === 'json') process.stdout.write(JSON.stringify(result, null, 2) + '\n');
-    else printText(result, o.showInfo);
+    if (o.format === 'json') process.stdout.write(JSON.stringify(filteredJson(result, o), null, 2) + '\n');
+    else printText(result, o);
     return exitCode;
   } catch (e) {
     if (e instanceof AnalysisCancelledError || controller.signal.aborted) {

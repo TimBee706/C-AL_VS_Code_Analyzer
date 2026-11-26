@@ -120,7 +120,7 @@ describe('S10 load findings', () => {
     const table = rd(path.join(root, 'Objects/TAB50000.TXT'));
     writeCp850(path.join(root, 'Objects/TAB60000.TXT'), table.replace('OBJECT Table 50000 CW Customer', 'OBJECT Table 60000 CW Customer'));
     const a = await analyzeProject({ root });
-    const msgs = a.diagnostics.filter((d) => d.id === 'CAL0102').map((d) => d.message);
+    const msgs = a.diagnostics.filter((d) => d.id === 'CAL0112').map((d) => d.message);
     expect(msgs.length).toBeGreaterThan(0);
     expect(msgs.every((m) => /is ambiguous: 2 objects have this name \(50000, 60000\)/.test(m))).toBe(true);
   });

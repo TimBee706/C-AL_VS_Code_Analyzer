@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import * as path from 'node:path';
 import { findProfile } from '../platform-model/profiles';
+import type { ConfigEncoding } from '../source-model/encoding';
 import type { BuildResult } from './build';
 import { symbolPackageStatus } from './build';
 import { CONFIG_FILE, loadConfig } from './config';
@@ -15,7 +16,7 @@ export interface ProjectOverview {
   configured: boolean;
   configProblems: { file: string; path: string; message: string }[];
   profile: { id: string | null; displayName?: string; confirmed: boolean };
-  encoding: 'cp850';
+  encoding: ConfigEncoding;
   sources: { include: string[]; exclude: string[]; files: number; truncated: boolean };
   packages: { status: string; reasons: string[]; objectCount?: number; generation?: string; createdAt?: string; directory: string };
   analysis: { preset: string; enabled: boolean; analyzers: string[]; ruleset: string | null };

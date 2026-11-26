@@ -197,9 +197,30 @@ ${OP}  PROPERTIES
     expect(await run('"No Such Table"')).toEqual(['CAL0102']);
     expect(await run('"CW Customer"."No Such Field"')).toEqual(['CAL0101']);
   });
-  it('leaves conditional relations unbound instead of guessing', async () => {
-    const own = await run('IF (Type=CONST(Item)) Item ELSE "CW Customer"');
-    expect(own.filter((x) => x.startsWith('CAL01'))).toEqual([]);
+  it('checks conditional relations: condition fields of the own table and every target', async () => {
+    // T60001 has no field Type; table Item is not part of the project
+    expect((await run('IF (Type=CONST(Item)) Item ELSE "CW Customer"')).sort()).toEqual(['CAL0101', 'CAL0102']);
+    expect(await run('IF ("Customer No."=CONST(X)) "CW Customer" ELSE "CW Customer"."No."')).toEqual([]);
+  });
+
+  it('checks WHERE filters against the related table and FIELD() against the own table (0.2 false positives)', async () => {
+    expect(await run('"CW Customer"."No." WHERE (Name=FIELD(Customer No.))')).toEqual([]);
+    expect(await run('"CW Customer".No. WHERE (Name=CONST(A),No.=FILTER(<>\'\'))')).toEqual([]);
+    expect(await run('"CW Customer"."No." WHERE (Nope=CONST(1))')).toEqual(['CAL0101']);
+    expect(await run('"CW Customer"."No." WHERE (Name=FIELD(Nope))')).toEqual(['CAL0101']);
+    expect(await run('"CW Customer"."No." WHERE (Name=UPPERLIMIT(FIELD(Customer No.)))')).toEqual([]);
+  });
+
+  it('knows system tables and C/SIDE placeholder names like Table7100', async () => {
+    expect(await run('Object')).toEqual([]);
+    expect(await run('"Windows Language"')).toEqual([]);
+    expect(await run('Field.No. WHERE (TableNo=CONST(18))')).toEqual([]);
+    expect(await run('Table50000')).toEqual([]);
+    expect(await run('Table7100')).toEqual(['CAL0102']);
+  });
+
+  it('leaves relations it cannot parse unbound instead of guessing', async () => {
+    expect(await run('"CW Customer" WHERE Name=CONST(A)')).toEqual([]);
   });
 });
 

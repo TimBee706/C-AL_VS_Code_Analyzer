@@ -13,6 +13,7 @@ import type { SourceFile } from '../source-model/source-file';
 import type { Range } from '../source-model/line-map';
 import type { CalDiagnostic } from '../analyzers/diagnostics';
 import { objectRefsOf } from '../symbols/object-refs';
+import { parseTableRelation, RelName } from './table-relation';
 import { parseStandaloneExpression } from '../cal-parser/parser';
 import { helpUriFor } from '../analyzers/diagnostics';
 import {
@@ -190,7 +191,7 @@ export class Binder {
       if (section.kind === 'fields') {
         for (const f of section.fields ?? []) {
           for (const prop of f.properties) {
-            if (prop.name.toUpperCase() === 'TABLERELATION' && !prop.trigger) this.bindTableRelation(prop);
+            if (prop.name.toUpperCase() === 'TABLERELATION' && !prop.trigger) this.bindTableRelation(prop, true);
             else this.bindTriggerProperty(prop, objectRecord, globals);
           }
         }
@@ -206,7 +207,7 @@ export class Binder {
       for (const prop of el.properties) {
         if (prop.trigger) this.bindTriggerProperty(prop, ctx, globals);
         else if (prop.name.toUpperCase() === 'SOURCEEXPR') this.bindSourceExpr(prop, ctx, globals);
-        else if (prop.name.toUpperCase() === 'TABLERELATION') this.bindTableRelation(prop);
+        else if (prop.name.toUpperCase() === 'TABLERELATION') this.bindTableRelation(prop, false);
       }
     });
     return this.result();
@@ -312,11 +313,40 @@ export class Binder {
     this.visit(res.node, this.newScope(ctx), globals);
   }
 
-  /** CAL0102 text: names the conflict when a name matches several objects instead of claiming none exists. */
-  private notFound(type: ObjectType, id: number | undefined, name: string | undefined, context = ''): string {
+  /**
+   * An object reference that does not resolve to an object of the export. System tables and
+   * objects declared in `platform.objects` are known to exist and produce no diagnostic. Names
+   * matching several objects are an error (CAL0112); objects that are simply not part of the
+   * exported files are a configurable warning (CAL0102): the database may well contain them.
+   */
+  private missingObject(type: ObjectType, id: number | undefined, name: string | undefined, span: Span, context = ''): void {
+    const external = id !== undefined ? this.index.external.byId(type, id) : name ? this.index.external.byName(type, name) : undefined;
+    if (external) {
+      this.coverage.missingExternalMetadata++;
+      return;
+    }
+    this.coverage.unresolvedStaticReferences++;
     const same = id === undefined && name ? this.index.namesakes(type, name) : [];
-    if (same.length > 1) return `${type} "${name}"${context} is ambiguous: ${same.length} objects have this name (${same.map((o) => o.id).join(', ')}).`;
-    return `${type} ${id ?? `"${name}"`}${context} is not part of the project.`;
+    if (same.length > 1) {
+      this.report('CAL0112', 'error', 'core', `${type} "${name}"${context} is ambiguous: ${same.length} objects have this name (${same.map((o) => o.id).join(', ')}).`, span);
+      return;
+    }
+    this.report(
+      'CAL0102',
+      'warning',
+      'core',
+      `${type} ${id ?? `"${name}"`}${context} is not part of the analysed files. If it exists in the database, add it to the export or declare it in calconfig.json (platform.objects).`,
+      span,
+    );
+  }
+
+  /** Resolves `Table7100`-style names (written by C/SIDE for relations to tables without a name). */
+  private objectByName(type: ObjectType, name: string): { target?: ObjectSymbol; id?: number } {
+    const target = this.index.getByName(type, name);
+    if (target) return { target };
+    const m = new RegExp(`^${type}(\\d+)$`, 'i').exec(name);
+    if (m) return { target: this.index.get(type, Number(m[1])), id: Number(m[1]) };
+    return {};
   }
 
   /** SourceTable, DataItemTable, RunObject, CardPageID, ... in object properties and elements (S03). */
@@ -328,10 +358,7 @@ export class Binder {
       for (const ref of objectRefsOf(props, this.node.type)) {
         const target = ref.id !== undefined ? this.index.get(ref.type, ref.id) : ref.name ? this.index.getByName(ref.type, ref.name) : undefined;
         if (target) this.addRef(ref.span, { kind: 'object', object: target });
-        else {
-          this.coverage.unresolvedStaticReferences++;
-          this.report('CAL0102', 'error', 'core', this.notFound(ref.type, ref.id, ref.name, ` (${ref.property})`), ref.span);
-        }
+        else this.missingObject(ref.type, ref.id, ref.name, ref.span, ` (${ref.property})`);
       }
     }
   }
@@ -352,10 +379,7 @@ export class Binder {
       const name = info.kind === 'record' ? info.tableName : info.name;
       const target = id !== undefined ? this.index.get(objectType, id) : name ? this.index.getByName(objectType, name) : undefined;
       if (target) this.addRef(type.objectRef, { kind: 'object', object: target });
-      else {
-        this.coverage.unresolvedStaticReferences++;
-        this.report('CAL0102', 'error', 'core', this.notFound(objectType, id, name), type.objectRef);
-      }
+      else this.missingObject(objectType, id, name, type.objectRef);
     }
   }
 
@@ -520,7 +544,7 @@ export class Binder {
   }
 
   /** Resolve `name` as a member of a record context. undefined = definitely not a member. */
-  private recordMember(ctx: RecordCtx, id: Identifier): Typed | 'unknown' | undefined {
+  private recordMember(ctx: RecordCtx, id: Identifier, implicit = false): Typed | 'unknown' | undefined {
     if (ctx.status !== 'found' || !ctx.table) {
       return 'unknown';
     }
@@ -537,11 +561,19 @@ export class Binder {
       const target: SymbolTarget = { kind: 'procedure', object: ctx.table, procedure: proc };
       this.addRef(id, target);
       if (proc.local && ctx.table !== this.self) {
+        // Inside WITH, a LOCAL procedure of another table does not hide an accessible name of
+        // the same spelling in an outer scope (own procedure, variable, ...).
+        if (implicit && this.hasOuterName(upper)) {
+          this.references.pop();
+          return undefined;
+        }
         this.report('CAL0104', 'error', 'core', `Procedure '${proc.name}' of Table ${ctx.table.id} "${ctx.table.name}" is LOCAL and cannot be called from here.`, id);
       }
       return { type: proc.returnType ?? UNKNOWN, target };
     }
     if (!id.quoted && RECORD_METHODS.has(upper)) {
+      // Unqualified inside WITH or table code: a variable of the same name wins over a record method.
+      if (implicit && this.hasOuterName(upper)) return undefined;
       const target: SymbolTarget = { kind: 'builtin', name: upper, receiver: 'Record' };
       this.addRef(id, target);
       return { type: UNKNOWN, target, recordMethod: { ctx, name: upper } };
@@ -549,11 +581,30 @@ export class Binder {
     return undefined;
   }
 
+  /** Scope of the name currently being resolved (for {@link hasOuterName}). */
+  private resolving?: { scope: Scope; globals: Map<string, VariableSymbol> };
+
+  /** Whether a variable or an own procedure of this name is visible outside WITH contexts. */
+  private hasOuterName(upper: string): boolean {
+    const r = this.resolving;
+    if (!r) return false;
+    const s = r.scope;
+    return (
+      s.locals.has(upper) ||
+      s.parameters.has(upper) ||
+      s.returnVar?.name.toUpperCase() === upper ||
+      r.globals.has(upper) ||
+      s.implicit.has(upper) ||
+      lookups(this.self).procedures.has(upper)
+    );
+  }
+
   private resolveName(id: Identifier, scope: Scope, globals: Map<string, VariableSymbol>): Typed {
     const upper = id.name.toUpperCase();
+    this.resolving = { scope, globals };
     // 1. WITH contexts, innermost first: record members shadow variables.
     for (let i = scope.withStack.length - 1; i >= 0; i--) {
-      const r = this.recordMember(scope.withStack[i], id);
+      const r = this.recordMember(scope.withStack[i], id, true);
       if (r === 'unknown') {
         this.coverage.unresolvedNames++;
         return { type: UNKNOWN };
@@ -574,7 +625,7 @@ export class Binder {
     if (implicit) return this.varRef(id, implicit, 'implicit');
     // 5. implicit record of a table (fields, table procedures, record methods)
     if (scope.implicitRecord) {
-      const r = this.recordMember(scope.implicitRecord, id);
+      const r = this.recordMember(scope.implicitRecord, id, true);
       if (r === 'unknown') {
         this.coverage.unresolvedNames++;
         return { type: UNKNOWN };
@@ -595,7 +646,7 @@ export class Binder {
       return { type: { kind: 'simple', name: upper }, target };
     }
     // 8. system functions
-    if (!id.quoted && GLOBAL_FUNCTIONS.has(upper)) {
+    if (!id.quoted && (GLOBAL_FUNCTIONS.has(upper) || this.index.extraFunctions.has(upper))) {
       const target: SymbolTarget = { kind: 'builtin', name: upper };
       this.addRef(id, target);
       return { type: UNKNOWN, target };
@@ -741,10 +792,7 @@ export class Binder {
           this.addRef(left, { kind: 'builtin', name: left.name.toUpperCase() });
           const target = /^\d+$/.test(e.member.name) ? this.index.get(ns, Number(e.member.name)) : this.index.getByName(ns, e.member.name);
           if (target) this.addRef(e.member, { kind: 'object', object: target });
-          else {
-            this.coverage.unresolvedStaticReferences++;
-            this.report('CAL0102', 'error', 'core', this.notFound(ns, /^\d+$/.test(e.member.name) ? Number(e.member.name) : undefined, e.member.name), e.member);
-          }
+          else this.missingObject(ns, /^\d+$/.test(e.member.name) ? Number(e.member.name) : undefined, e.member.name, e.member);
           return { type: { kind: 'simple', name: 'INTEGER' } };
         }
         // Option member access (Type::Item, "Table".Field::Member)
@@ -863,28 +911,40 @@ export class Binder {
     return { type: UNKNOWN };
   }
 
-  /** Simple TableRelation values: `Table`, `"Table"`, `Table.Field` (no WHERE/IF; S05). */
-  private bindTableRelation(prop: PropertyNode): void {
-    const m = /^(?:"([^"]+)"|([A-Za-z0-9_]+))(?:\.(?:"([^"]+)"|(.+)))?$/.exec(prop.value.trim());
-    if (!m) return; // conditional/filtered relations stay an analysis boundary
-    const tableName = m[1] ?? m[2];
-    const fieldName = m[3] ?? m[4];
-    const base = prop.valueSpan.start + (prop.value.length - prop.value.trimStart().length);
-    const tableSpan = { start: base, end: base + (m[1] ? m[1].length + 2 : m[2].length) };
-    const table = /^\d+$/.test(tableName) ? undefined : this.index.getByName('Table', tableName);
+  /**
+   * TableRelation values: `Table[.Field] [WHERE (...)]`, also as `IF (...) ... ELSE ...` chains
+   * (S05, extended in 0.2). Target tables and fields are checked; filter fields are checked
+   * against the related table, `FIELD(x)` and IF conditions against the own table when the
+   * relation belongs to a table field. Values the parser does not understand stay an analysis
+   * boundary without diagnostics.
+   */
+  private bindTableRelation(prop: PropertyNode, ownTableField: boolean): void {
+    const base = prop.valueSpan.start;
+    const raw = this.file.text.slice(prop.valueSpan.start, prop.valueSpan.end);
+    const targets = parseTableRelation(raw);
+    if (!targets) return; // analysis boundary
     this.coverage.boundProperties++;
-    if (!table) {
-      this.coverage.unresolvedStaticReferences++;
-      this.report('CAL0102', 'error', 'core', this.notFound('Table', undefined, tableName, ' (TableRelation)'), tableSpan);
-      return;
+    const span = (n: RelName) => ({ start: base + n.start, end: base + n.end });
+    const own = ownTableField && this.self.extraction === 'complete' ? this.self : undefined;
+    const checkField = (table: ObjectSymbol, n: RelName, what: string) => {
+      const field = lookups(table).fields.get(n.name.toUpperCase());
+      if (field) this.addRef(span(n), { kind: 'field', object: table, field });
+      else this.report('CAL0101', 'error', 'core', `'${n.name}' is not a field of Table ${table.id} "${table.name}" (${what}).`, span(n));
+    };
+    for (const t of targets) {
+      if (own) for (const c of t.conditions) checkField(own, c.field, 'TableRelation condition');
+      if (own) for (const w of t.where) if (w.sourceField) checkField(own, w.sourceField, 'TableRelation FIELD filter');
+      const isNumber = /^\d+$/.test(t.table.name);
+      const { target, id } = isNumber ? { target: this.index.get('Table', Number(t.table.name)), id: Number(t.table.name) } : this.objectByName('Table', t.table.name);
+      if (!target) {
+        this.missingObject('Table', id, id === undefined ? t.table.name : undefined, span(t.table), ' (TableRelation)');
+        continue;
+      }
+      this.addRef(span(t.table), { kind: 'object', object: target });
+      if (target.extraction !== 'complete') continue;
+      if (t.field) checkField(target, t.field, 'TableRelation');
+      for (const w of t.where) checkField(target, w.field, 'TableRelation filter');
     }
-    this.addRef(tableSpan, { kind: 'object', object: table });
-    if (!fieldName || table.extraction !== 'complete') return;
-    const fieldStart = tableSpan.end + 1;
-    const fieldSpan = { start: fieldStart, end: fieldStart + (m[3] ? m[3].length + 2 : m[4].length) };
-    const field = lookups(table).fields.get(fieldName.toUpperCase());
-    if (field) this.addRef(fieldSpan, { kind: 'field', object: table, field });
-    else this.report('CAL0101', 'error', 'core', `'${fieldName}' is not a field of Table ${table.id} "${table.name}" (TableRelation).`, fieldSpan);
   }
 
   /** Field-name argument of SETRANGE/TESTFIELD/... (LNG-009). */

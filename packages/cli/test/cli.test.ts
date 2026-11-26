@@ -7,7 +7,8 @@ import { copyFixture, editCp850, REPO, S01, S03 } from '../../../test-support/fi
 const CLI = path.join(REPO, 'packages/cli/dist/main.js');
 
 function calcheck(args: string[], cwd = REPO) {
-  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: 'utf8' });
+  // --no-cache: these tests run against the repository fixtures, which must stay untouched
+  const r = spawnSync(process.execPath, [CLI, ...args, '--no-cache'], { cwd, encoding: 'utf8' });
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
