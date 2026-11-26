@@ -31,7 +31,13 @@ Fehlkonfigurationen und Erkennungslücken. Alle Tests nutzen anonymisierte Minim
 - `CAL0113` Doppelte Deklaration (Feldnummer, Feldname, Variable, Prozedur, Parameter/Lokale).
 - `CAL0114` Prozedur ohne Rückgabewert als Wert verwendet (`IF Check THEN`, `x := Check;`).
 - `CAL0115` Nicht deklarierter Name mit einem Tippfehler Abstand zu einem deklarierten
-  (`CheckTokenz` → `CheckTokens`); andere unbekannte Namen bleiben CAL9001-Info.
+  (`CheckTokenz` → `CheckTokens`).
+- `CAL0116` Nicht deklarierter Name in Tabellen und Codeunits ist ein Error, wenn der Scope sicher
+  bekannt ist (kein `WITH` auf einen Record außerhalb des Exports oder auf eine Systemtabelle,
+  Objekt vollständig extrahiert). In Pages, Forms, Reports, Dataports und XMLports bleibt es
+  CAL9001-Info. Fehlende Systemfunktionen gehören in `platform.functions`; per Ruleset auf `Info`
+  zurückstellbar. Klassische Funktionen wie `EXISTS`, `ERASE`, `ENVIRON`, `CREATE`, `YIELD` sind
+  dafür ins Plattformmodell aufgenommen (Modellversion `baseline-0.5`).
 - `CAL0108` auch für Literal-Argumente an Wertparameter (`Take('txt')` bei Integer-Parameter).
 - `CalcFormula` wird wie `TableRelation` geprüft (Zieltabelle, Feld, linke Seite der `WHERE`-Filter,
   `FIELD(...)` der eigenen Tabelle).

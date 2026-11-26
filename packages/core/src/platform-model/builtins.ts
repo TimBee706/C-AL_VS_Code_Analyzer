@@ -5,7 +5,7 @@
  * names are therefore reported as coverage, not as errors, until the model reaches `tested`.
  */
 
-export const PLATFORM_MODEL_VERSION = 'baseline-0.4';
+export const PLATFORM_MODEL_VERSION = 'baseline-0.5';
 
 /** Record data type methods (union over NAV 2009–2018). */
 export const RECORD_METHODS = new Set([
@@ -63,6 +63,12 @@ export const GLOBAL_FUNCTIONS = new Set([
   'SESSIONID', 'SETSELECTIONFILTER', 'SHELL', 'SLEEP', 'STARTSESSION', 'STOPSESSION', 'STRCHECKSUM', 'STRLEN',
   'STRMENU', 'STRPOS', 'STRSUBSTNO', 'TEMPORARYPATH', 'TENANTID', 'TIME', 'TODAY', 'TOTAL', 'UNBINDSUBSCRIPTION',
   'UPPERCASE', 'USERID', 'USERSECURITYID', 'VARIABLEACTIVE', 'WINDOWSLANGUAGE', 'WORKDATE', 'ASSERTERROR',
+  // 0.3: classic (NAV 4.0–2009) file, automation and connection functions, needed since unknown
+  // names in tables and codeunits are errors (CAL0116).
+  'BEEP', 'CANLOADTYPE', 'COPY', 'CREATE', 'CURRENTEXECUTIONMODE', 'CURRENTTRANSACTIONTYPE', 'DOWNLOAD',
+  'DOWNLOADFROMSTREAM', 'ENVIRON', 'ERASE', 'EXISTS', 'FILE', 'GETDEFAULTTABLECONNECTION', 'RECORDLEVELLOCKING',
+  'REGISTERTABLECONNECTION', 'RENAME', 'SETDEFAULTTABLECONNECTION', 'UNREGISTERTABLECONNECTION', 'UPLOAD',
+  'UPLOADINTOSTREAM', 'YIELD',
 ]);
 
 /** Implicit variables per object context. */

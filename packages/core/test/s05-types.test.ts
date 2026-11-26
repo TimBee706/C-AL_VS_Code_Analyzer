@@ -156,11 +156,9 @@ describe('S05 types and semantics (LNG-008..LNG-011)', () => {
     expect(own.map((d) => d.id)).toContain('CAL9001');
   });
 
-  it('treats CurrReport in a codeunit as unknown instead of a report context', async () => {
+  it('treats CurrReport in a codeunit as an undeclared name, not as a report context', async () => {
     const a = await analyse(`            CurrReport.SKIP;`);
-    const own = a.diagnostics.filter((d) => d.file === 'Objects/COD60000.TXT');
-    expect(own.some((d) => d.severity === 'error')).toBe(false);
-    expect(own.map((d) => d.id)).toContain('CAL9001');
+    expect(ids(a)).toEqual(['CAL0116']);
   });
 });
 

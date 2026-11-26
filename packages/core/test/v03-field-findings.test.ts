@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import * as iconv from 'iconv-lite';
@@ -327,7 +327,7 @@ describe('0.3 new checks (L2–L5)', () => {
 });
 
 describe('0.3 typos in names (L1)', () => {
-  it('an undeclared name one edit away from a declared one is an error (CAL0115); other unknown names stay CAL9001 infos', async () => {
+  it('an undeclared name one edit away from a declared one is an error (CAL0115); other unknown names are CAL0116', async () => {
     const root = project({
       'COD50128.TXT': codeunit(
         50128,
@@ -343,8 +343,35 @@ describe('0.3 typos in names (L1)', () => {
     expect(found(a)).toEqual([
       "CAL0115: 'ObjectType3' is not declared. Did you mean 'ObjectType2'?",
       "CAL0115: 'CheckTokenz' is not declared. Did you mean 'CheckTokens'?",
+      "CAL0116: 'SOMEADDONFUNCTION' is not declared as a variable, parameter or procedure of Codeunit 50128. " +
+        'If it is a system function the platform model does not know, add it to platform.functions in calconfig.json.',
     ]);
-    expect(a.diagnostics.filter((d) => d.id === 'CAL9001').map((d) => d.message)).toEqual([expect.stringContaining('SOMEADDONFUNCTION')]);
+    expect(a.diagnostics.filter((d) => d.id === 'CAL9001')).toEqual([]);
+  });
+
+  it('CAL0116 only in a safe scope: platform.functions, WITH on a record outside the export or on a system table stay quiet', async () => {
+    const root = project({
+      'COD50129.TXT': codeunit(
+        50129,
+        '      Ext@1000 : Record 50999;\n      Sys@1001 : Record 2000000026;\n      N@1002 : Integer;',
+        '            N := ADDONFN(1);\n            WITH Ext DO\n              N := SomeField;\n            WITH Sys DO\n              N := OtherField;',
+      ),
+      'TAB50130.TXT': table(50130, '', `    PROCEDURE P@1();
+    BEGIN
+      Undeclared := 1;
+    END;
+`),
+    });
+    const cfgPath = path.join(root, 'calconfig.json');
+    const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    cfg.platform = { functions: ['ADDONFN'] };
+    writeFileSync(cfgPath, JSON.stringify(cfg));
+    const a = await analyzeProject({ root });
+    expect(found(a, 'COD50129.TXT').filter((m) => !m.startsWith('CAL0102'))).toEqual([]);
+    expect(a.diagnostics.filter((d) => d.file === 'Objects/COD50129.TXT' && d.id === 'CAL9001').map((d) => d.message)).toEqual([
+      expect.stringContaining('OtherField'),
+    ]);
+    expect(found(a, 'TAB50130.TXT')).toEqual([expect.stringMatching(/^CAL0116: 'Undeclared' is not declared .* of Table 50130\./)]);
   });
 });
 

@@ -706,9 +706,32 @@ export class Binder {
       this.report('CAL0115', 'error', 'core', `'${id.name}' is not declared. Did you mean '${similar}'?`, id);
       return { type: UNKNOWN };
     }
+    // In a scope whose names are all known (L1, Timo's decision): a table or codeunit, no WITH on
+    // a record outside the project or on a modelled system table, not quoted. Only system
+    // functions missing from the model can then explain the name; those go to platform.functions.
+    if (!id.quoted && this.safeScope(scope)) {
+      this.report(
+        'CAL0116',
+        'error',
+        'core',
+        `'${id.name}' is not declared as a variable, parameter or procedure of ${this.node.type} ${this.node.id}. ` +
+          'If it is a system function the platform model does not know, add it to platform.functions in calconfig.json.',
+        id,
+      );
+      return { type: UNKNOWN };
+    }
     this.coverage.unresolvedNames++;
     this.report('CAL9001', 'info', 'coverage', `'${id.name}' is not resolved by the current platform model; checks depending on it are skipped.`, id, 'heuristic');
     return { type: UNKNOWN };
+  }
+
+  /** Whether every name visible in `scope` is known, so an unresolved name is undeclared (CAL0116). */
+  private safeScope(scope: Scope): boolean {
+    if (this.node.type !== 'Table' && this.node.type !== 'Codeunit') return false;
+    if (this.self.extraction !== 'complete') return false;
+    const known = (c: RecordCtx) => c.status === 'found' && !!c.table && c.table.uri !== '';
+    if (scope.implicitRecord && !known(scope.implicitRecord)) return false;
+    return scope.withStack.every(known);
   }
 
   private varRef(id: Identifier, v: VariableSymbol, scope: Extract<SymbolTarget, { kind: 'variable' }>['scope']): Typed {
