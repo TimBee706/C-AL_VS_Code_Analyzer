@@ -102,6 +102,48 @@ ${code}
 }
 `;
 
+const report = (id: number, varName: string, code: string) => `OBJECT Report ${id} R${id}
+{
+${OP}  PROPERTIES
+  {
+  }
+  DATAITEMS
+  {
+    { PROPERTIES
+      {
+        DataItemTable=Table50140;
+        DataItemVarName=${varName};
+        OnAfterGetRecord=BEGIN
+${code}
+                         END;
+
+      }
+      SECTIONS
+      {
+      }
+       }
+  }
+  REQUESTFORM
+  {
+    PROPERTIES
+    {
+    }
+    CONTROLS
+    {
+    }
+  }
+  CODE
+  {
+    VAR
+      Line4@1000 : Record 50140;
+
+    BEGIN
+    END.
+  }
+}
+`;
+
+
 describe('0.3.3 findings of the 0.3.2 run', () => {
   it('forms: CloseAction in OnQueryCloseForm/Page, arguments on a receiver of unknown type, unknown names stay info', async () => {
     const f = form(
@@ -176,5 +218,100 @@ ${OP}  PROPERTIES
     expect(r.diagnostics).toEqual([]);
     const fields = r.objects[0].sections.find((s) => s.kind === 'fields')!.fields!;
     expect(fields.map((f) => f.name)).toEqual(['Code', 'Chars', 'Next']);
+  });
+});
+
+describe('0.3.3 answers to the open questions', () => {
+  it('L-Form: classic menu items { ID=n; ... OnPush=... } are bound (typo found)', async () => {
+    const f = `OBJECT Form 50175 F
+{
+${OP}  PROPERTIES
+  {
+    Width=8000;
+    Height=6000;
+    SourceTable=Table50140;
+  }
+  CONTROLS
+  {
+    { 1   ;MenuButton   ;2500 ;200  ;2200 ;550  ;CaptionML=[DEU=F&unktionen;
+                                                            ENU=F&unctions];
+                                                 Menu=MENUITEMS
+                                                 {
+                                                   { ID=2;
+                                                     CaptionML=[DEU=Setzen;
+                                                                ENU=Set];
+                                                     OnPush=BEGIN
+                                                              Counterx := 1;
+                                                            END;
+                                                             }
+                                                   { ID=3;
+                                                     MenuItemType=Separator }
+                                                   { ID=4;
+                                                     Ellipsis=Yes;
+                                                     OnPush=VAR
+                                                              Other@1000 : Record 50140;
+                                                            BEGIN
+                                                              CurrForm.SETSELECTIONFILTER(Other);
+                                                              Other.Blockedz := TRUE;
+                                                            END;
+                                                             }
+                                                 }
+                                                  }
+  }
+  CODE
+  {
+    VAR
+      Counter@1000 : Integer;
+
+    BEGIN
+    END.
+  }
+}
+`;
+    const a = await analyzeProject({ root: project({ 'TAB50140.TXT': REC_TABLE, 'FOR50175.TXT': f }) });
+    expect(found(a, 'FOR50175.TXT')).toEqual([
+      "CAL0115: 'Counterx' is not declared. Did you mean 'Counter'?",
+      expect.stringMatching(/^CAL0101: 'Blockedz' is not a field/),
+    ]);
+  });
+
+  it('RDLDATA terminated by END_OF_RDLDatA (mixed case, as C/SIDE writes it) parses', () => {
+    const rep = `OBJECT Report 50176 R
+{
+${OP}  PROPERTIES
+  {
+  }
+  DATAITEMS
+  {
+  }
+  REQUESTFORM
+  {
+    PROPERTIES
+    {
+    }
+    CONTROLS
+    {
+    }
+  }
+  CODE
+  {
+
+    BEGIN
+    END.
+  }
+  RDLDATA
+  {
+    <?xml version="1.0" encoding="utf-8"?><Report><Code>Public Function F(ByVal V As Decimal)    Return VEnd Function</Code></Report>
+    END_OF_RDLDatA
+  }
+}
+`;
+    expect(parseExport(rep).diagnostics).toEqual([]);
+  });
+
+  it('a BLOB field named like its data item: Picture.HASVALUE is the field (no CAL0101)', async () => {
+    const root = project({ 'TAB50140.TXT': REC_TABLE, 'REP50177.TXT': report(50177, 'Picture', '                           CALCFIELDS(Picture);\n                           IF Picture.HASVALUE THEN;\n                           IF Picture.FIND(\'-\') THEN;') });
+    const a = await analyzeProject({ root });
+    expect(found(a, 'REP50177.TXT')).toEqual([]);
   });
 });

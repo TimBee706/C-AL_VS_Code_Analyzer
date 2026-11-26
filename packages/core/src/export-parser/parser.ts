@@ -234,7 +234,10 @@ class ExportScanner {
         this.i++;
         return { ...base, kind: 'payload', end: this.i, semanticSupport: 'supported' };
       }
-      const at = this.text.indexOf(marker, this.i);
+      // C/SIDE does not always write the marker in upper case (`END_OF_RDLDatA` in NAV exports, 0.3.3)
+      const re = new RegExp(marker, 'gi');
+      re.lastIndex = this.i;
+      const at = re.exec(this.text)?.index ?? -1;
       if (at < 0) {
         this.error(`Embedded ${name} payload is not terminated by ${marker}.`, start, nameSpan.end);
         return undefined;

@@ -175,7 +175,7 @@ describe('0.3.1 false positives (N1–N6)', () => {
     expect(found(a, 'TAB50145.TXT')).toEqual([expect.stringMatching(/^CAL0101: 'NoSuchField' is not a field of Table 50145/)]);
   });
 
-  it('N4: assigning to a procedure of a codeunit variable gives one coverage note, no errors', async () => {
+  it('N4: assigning to a one-parameter procedure is a call (compiles in NAV, 0.3.3)', async () => {
     const root = project({
       'COD50146.TXT': codeunit(
         50146,
@@ -190,7 +190,7 @@ describe('0.3.1 false positives (N1–N6)', () => {
     });
     const a = await analyzeProject({ root });
     const own = a.diagnostics.filter((d) => d.file === 'Objects/COD50147.TXT');
-    expect(own.map((d) => d.id)).toEqual(['CAL9001']);
+    expect(own.map((d) => d.id)).toEqual([]);
   });
 
   it('A2: a row of a two-dimensional array is passed to an ARRAY parameter', async () => {

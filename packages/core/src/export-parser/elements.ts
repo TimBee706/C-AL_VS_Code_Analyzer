@@ -28,7 +28,7 @@ export const EXPRESSION_PROPERTIES = new Set([
   'DATASOURCE',
 ]);
 
-type Layout = 'page' | 'form' | 'dataset' | 'xmlport' | 'menu' | 'labels';
+type Layout = 'page' | 'form' | 'dataset' | 'xmlport' | 'menu' | 'labels' | 'menuItems';
 
 interface Ctx {
   obj: ObjectNode;
@@ -81,6 +81,16 @@ function rowElement(row: RowNode, layout: Layout, kind: ElementKind, section: st
       if (!(c[0] === '' || isWord(c[0])) || !isGuid(c[1])) return undefined;
       return named({ ...base, kind, id: c[1], elementType: c[0] || 'Root' }, row.properties);
     }
+    case 'menuItems': {
+      // Classic form menu items: { ID=48; CaptionML=...; OnPush=... } (NAV 4.0, 0.3.3). C/SIDE writes
+      // no positional columns; the row scanner reads the leading `ID=48` as a column.
+      const idProp = row.properties.find((p) => p.name.toUpperCase() === 'ID')?.value;
+      const id = /^ID\s*=\s*(\d+)$/i.exec(c[0] ?? '')?.[1] ?? idProp ?? (isInt(c[0]) ? c[0] : undefined);
+      if (!id) return undefined;
+      const type = row.properties.find((p) => p.name.toUpperCase() === 'MENUITEMTYPE')?.value;
+      const word = c.slice(1).find((v) => isWord(v));
+      return named({ ...base, kind, id, elementType: type ?? word ?? 'MenuItem' }, row.properties);
+    }
     case 'labels': {
       // { Id ; Name ; Properties }
       if (!isInt(c[0])) return undefined;
@@ -114,7 +124,7 @@ function interpretEmbedded(ctx: Ctx, p: PropertyNode): void {
   if (!p.section) return;
   // Classic form menu items: { Id ; MenuItem ; Properties } like form controls (0.3.1, L-Form);
   // their OnPush triggers are bound with the form's record context.
-  const layout: Layout = p.section.name === 'MENUITEMS' ? 'form' : 'page';
+  const layout: Layout = p.section.name === 'MENUITEMS' ? 'menuItems' : 'page';
   interpretRows(ctx, p.section, layout, 'action', p.section.name);
 }
 

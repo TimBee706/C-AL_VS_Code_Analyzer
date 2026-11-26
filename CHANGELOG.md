@@ -25,6 +25,18 @@ sie nicht. Sie lassen den Lauf nur scheitern mit `--warnings-as-errors` oder wen
 - Export-Parser: In Werten in eckigen Klammern ist `]]` ein maskiertes `]`
   (`InitValue=[!"#$%&'()+,-./:;<=>[\]]^_{}~]`).
 
+**Aus deinen Antworten und Beispielen**
+- Menüpunkte klassischer Forms (`Menu=MENUITEMS { { ID=48; ... OnPush=... } }`) wurden nicht
+  erkannt, weil C/SIDE dort keine Positionsspalten schreibt. Ihr Code wird jetzt geprüft
+  (Ursache für L-Form, FOR11102049).
+- `RDLDATA` endet auch mit `END_OF_RDLDatA` (Groß-/Kleinschreibung egal); das war der Parse-Rest in
+  REP50070.
+- `Attachment.HASVALUE` in einem Datenelement `Attachment`, dessen Tabelle ein BLOB-Feld
+  `Attachment` hat: gemeint ist das Feld, kein CAL0101 mehr (REP5181).
+- `Progressbar.BarSize := 1;` kompiliert in NAV: Zuweisung an eine Prozedur mit genau einem
+  Wertparameter gilt als Aufruf, der Wert wird gegen den Parameter geprüft. Andere Fälle bleiben
+  ein Info-Hinweis.
+
 **Neue Prüfung**
 - `CAL0118` (Warning, konfigurierbar): Zahlenwert jenseits des OptionStrings eines eigenen Feldes oder
   einer Optionsvariablen (`Type::"7"` bei fünf Werten). Zahlenwerte für leere Optionen bleiben gültig,

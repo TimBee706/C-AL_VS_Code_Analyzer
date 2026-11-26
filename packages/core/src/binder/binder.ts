@@ -798,6 +798,29 @@ export class Binder {
     return scope.withStack.every(known);
   }
 
+  /**
+   * `Attachment.HASVALUE` in a data item `Attachment` on a table with a BLOB field `Attachment`: the
+   * record variable has no member of that name, the field of the implicit record does (REP5181, 0.3.3).
+   * Only used when the variable reading would be an error, so no correct code changes meaning.
+   */
+  private fieldShadowingVariable(id: Identifier, member: Identifier, scope: Scope, globals: Map<string, VariableSymbol>): Typed | undefined {
+    const ir = scope.implicitRecord;
+    if (!ir?.table || ir.status !== 'found' || scope.withStack.length > 0) return undefined;
+    const upper = id.name.toUpperCase();
+    const field = lookups(ir.table).fields.get(upper);
+    if (!field) return undefined;
+    const v = scope.locals.get(upper) ?? scope.parameters.get(upper) ?? globals.get(upper) ?? scope.implicit.get(upper);
+    if (!v || v.type.kind !== 'record') return undefined;
+    const ctx = this.recordCtx(v.type);
+    if (ctx.status !== 'found' || !ctx.table) return undefined;
+    const m = member.name.toUpperCase();
+    const l = lookups(ctx.table);
+    if (l.fields.has(m) || l.procedures.has(m) || (!member.quoted && RECORD_METHODS.has(m))) return undefined;
+    const target: SymbolTarget = { kind: 'field', object: ir.table, field };
+    this.addRef(id, target);
+    return { type: typeInfoFromField(field), target };
+  }
+
   private varRef(id: Identifier, v: VariableSymbol, scope: Extract<SymbolTarget, { kind: 'variable' }>['scope']): Typed {
     const target: SymbolTarget = { kind: 'variable', variable: v, scope };
     this.addRef(id, target);
@@ -869,14 +892,17 @@ export class Binder {
 
   /**
    * The target of `:=`. A procedure as target (`Progressbar.BarSize := 50` on a codeunit with
-   * PROCEDURE BarSize(NewValue)) is not modelled: one coverage note, no arity or value errors (N4).
+   * PROCEDURE BarSize(NewValue)) is a call with one argument (N4); other arities get one coverage note.
    */
   private visitTarget(e: Expression, scope: Scope, globals: Map<string, VariableSymbol>): Typed | undefined {
     if (e.kind !== 'ident' && e.kind !== 'member') return this.visit(e, scope, globals);
     const t = this.visitExpression(e, scope, globals);
     if (t.target?.kind === 'procedure') {
       const p = t.target.procedure;
-      this.report('CAL9001', 'info', 'coverage', `Assignment to procedure '${p.name}': C/AL has no assignment to procedures, C/SIDE may not compile this line. Checks of this statement are skipped.`, e, 'heuristic');
+      // C/SIDE compiles `Cu.Proc := value` as a call with one argument (confirmed on NAV 4.0, 0.3.3):
+      // the value is checked against the parameter like an assignment.
+      if (p.parameters.length === 1 && !p.parameters[0].byRef) return { type: p.parameters[0].type };
+      this.report('CAL9001', 'info', 'coverage', `Assignment to procedure '${p.name}' with ${p.parameters.length} parameters: C/SIDE accepts this form only for procedures with one value parameter. Checks of this statement are skipped.`, e, 'heuristic');
       return undefined;
     }
     return t;
@@ -907,6 +933,10 @@ export class Binder {
       case 'literal':
         return { type: { kind: 'simple', name: e.literalType.toUpperCase() } };
       case 'member': {
+        if (e.object.kind === 'ident') {
+          const field = this.fieldShadowingVariable(e.object, e.member, scope, globals);
+          if (field) return this.memberOf(field, e.member, e.object);
+        }
         const recv = this.visit(e.object, scope, globals);
         return this.memberOf(recv, e.member, e.object);
       }
