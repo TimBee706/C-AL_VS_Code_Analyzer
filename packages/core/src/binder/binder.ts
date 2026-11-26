@@ -545,10 +545,19 @@ export class Binder {
 
   /** Resolve `name` as a member of a record context. undefined = definitely not a member. */
   private recordMember(ctx: RecordCtx, id: Identifier, implicit = false): Typed | 'unknown' | undefined {
+    const upper = id.name.toUpperCase();
     if (ctx.status !== 'found' || !ctx.table) {
+      // Fields of tables outside the project (system tables such as 2000000041 "Field", objects
+      // declared in platform.objects) are unknown, but built-in record methods still are record
+      // methods: their field-name arguments must not be resolved in the caller's scope
+      // (Field.SETRANGE(FieldName, ...) inside a table is not a call of the table's FIELDNAME).
+      if (!implicit && !id.quoted && RECORD_METHODS.has(upper)) {
+        const target: SymbolTarget = { kind: 'builtin', name: upper, receiver: 'Record' };
+        this.addRef(id, target);
+        return { type: UNKNOWN, target, recordMethod: { ctx, name: upper } };
+      }
       return 'unknown';
     }
-    const upper = id.name.toUpperCase();
     const l = lookups(ctx.table);
     const field = l.fields.get(upper);
     if (field) {
@@ -723,7 +732,8 @@ export class Binder {
         this.checkArity(n, n, 0, `procedure '${t.target.procedure.name}'`, e);
         return { type: t.target.procedure.returnType ?? UNKNOWN, target: t.target };
       }
-      if (t.recordMethod) {
+      // On a table outside the project, `Rec.FieldName` without parentheses may be a field.
+      if (t.recordMethod && t.recordMethod.ctx.status === 'found') {
         const arity = RECORD_METHOD_ARITY.get(t.recordMethod.name);
         if (arity) this.checkArity(arity[0], arity[1], 0, t.recordMethod.name, e);
       }

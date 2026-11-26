@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.1 — Preview (26.11.2026)
+
+**Falsche Meldungen behoben**
+- `Field.SETRANGE(FieldName, …)` auf einer Systemtabelle (z. B. `Record 2000000041`) innerhalb von
+  Tabellencode: `FieldName` wurde als Aufruf der eigenen Record-Methode `FIELDNAME` ohne Argument
+  gelesen (falsches `CAL0105 FIELDNAME expects 1 argument(s), 0 given`, TAB711/TAB7903). Methoden eines
+  Records außerhalb des Projekts bleiben Record-Methoden; ihre Feldargumente werden nicht mehr im
+  eigenen Kontext aufgelöst, und `Rec.FieldName` ohne Klammern gilt dort als mögliches Feld.
+
+**Language Server**
+- Die Analyse gibt die Ereignisschleife spätestens alle 25 ms frei (auch beim Indizieren, bei
+  Profilprüfungen und Cops). Hover, Vervollständigung und Abbrechen bleiben bei großen Projekten
+  während der Erstanalyse bedienbar (synthetisch, 5000 Objekte: längste Blockade 144 ms → 50 ms).
+
 ## 0.2.0 — Preview (26.11.2026)
 
 Rückmeldungen aus einem großen echten Navision-4.0-SP3-Projekt (5270 Objekte) eingearbeitet.
