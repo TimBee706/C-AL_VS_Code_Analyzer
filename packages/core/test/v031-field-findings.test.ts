@@ -220,10 +220,11 @@ describe('0.3.1 false positives (N1–N6)', () => {
     expect(found(await analyzeProject({ root }), 'COD50149.TXT')).toEqual([]);
   });
 
-  it('N5: a bracketed InitValue that itself contains brackets is parsed', () => {
-    const t = table(50150, '    { 2   ;   ;Chars               ;Text100       ;InitValue=[!"#$%&\'()*+,-./:;<=>?@[\\]^_{|}~] }\n    { 3   ;   ;Next                ;Integer       }');
+  it('N5: a bracketed InitValue with C/SIDE\'s doubled ]] escape is parsed (0.3.3)', () => {
+    const t = table(50150, '    { 2   ;   ;Chars               ;Text100       ;InitValue=[!"#$%&\'()+,-./:;<=>[\\]]^_{}~] }\n    { 3   ;   ;Next                ;Integer       }');
     const r = parseExport(t);
     expect(r.diagnostics).toEqual([]);
+    expect(r.objects[0].sections.find((s) => s.kind === 'fields')!.fields!.map((f) => f.name)).toEqual(['Code', 'Chars', 'Next']);
   });
 });
 

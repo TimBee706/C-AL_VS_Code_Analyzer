@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.3.3 — Preview (26.11.2026)
+
+Testlauf von 0.3.2 am echten Navision-4.0-SP3-Projekt. Alle Tests nutzen anonymisierte Minimalbeispiele.
+
+**Wichtig für Gates:** `CAL0113`–`CAL0118` sind Warnings. Ein Gate, das nur auf Errors prüft, sieht
+sie nicht. Sie lassen den Lauf nur scheitern mit `--warnings-as-errors` oder wenn sie im Ruleset auf
+`Error` gestellt werden.
+
+**Verhaltensänderung**
+- `CAL0116` (nicht deklarierter Name) gilt wieder nur in Tabellen und Codeunits. In Forms, Pages und
+  Reports sind die impliziten Namen (Matrix-Records, Request-Form-Rec, Trigger-Parameter,
+  Datenelement-Records in Prozeduren) noch nicht vollständig modelliert. Dort wird ein unbekannter
+  Name wieder als Info `CAL9001` gemeldet. Tippfehler (`CAL0115`) werden dort weiter gefunden.
+  Grundsatz ab jetzt: Regeln, die auf einem unsicheren Modell beruhen, kommen zuerst als Info.
+
+**Falsche Meldungen behoben**
+- `CloseAction` ist impliziter Parameter von `OnQueryCloseForm` und `OnQueryClosePage`
+  (Typ ACTION, `CloseAction = ACTION::LookupOK`).
+- Argumente einer Methode auf einem Empfänger unbekannten Typs
+  (`CurrForm.Ctrl.MatrixRec.SETFILTER("Period Start",...)`) erzeugen keine Namensmeldungen mehr.
+- Codeunit mit `TableNo`: `Rec` und seine Felder und Methoden (`FIELDCAPTION(Blocked)`) sind in allen
+  Prozeduren sichtbar, nicht nur in `OnRun`.
+- Export-Parser: In Werten in eckigen Klammern ist `]]` ein maskiertes `]`
+  (`InitValue=[!"#$%&'()+,-./:;<=>[\]]^_{}~]`).
+
+**Neue Prüfung**
+- `CAL0118` (Warning, konfigurierbar): Zahlenwert jenseits des OptionStrings eines eigenen Feldes oder
+  einer Optionsvariablen (`Type::"7"` bei fünf Werten). Zahlenwerte für leere Optionen bleiben gültig,
+  Systemtabellen akzeptieren weiter jeden Zahlenwert.
+
+**CLI**
+- `calcheck watch --timeout` wurde still ignoriert und bricht jetzt mit einer klaren Meldung ab
+  (Exit 2). `--timeout` gilt für `check`, `symbols`, `build` und `rebuild`.
+
 ## 0.3.2 — Preview (26.11.2026)
 
 Testlauf von 0.3.1 am echten Navision-4.0-SP3-Projekt. Alle Tests nutzen anonymisierte Minimalbeispiele.

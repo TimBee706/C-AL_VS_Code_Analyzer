@@ -125,6 +125,12 @@ describe('S07 package hardening (CLI-004, PKG-008)', () => {
 });
 
 describe('S07 watch (CLI-007)', () => {
+  it('rejects --timeout with a clear message instead of ignoring it (0.3.3)', () => {
+    const r = calcheck(['watch', '--project', copyFixture(S03), '--timeout', '5']);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('--timeout is not supported for watch');
+  });
+
   it('re-checks on change and writes NDJSON events', async () => {
     const root = copyFixture(S03);
     const proc = spawn(process.execPath, [CLI, 'watch', '--project', root, '--format', 'json'], { stdio: ['ignore', 'pipe', 'pipe'] });

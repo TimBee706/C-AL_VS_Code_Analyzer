@@ -104,8 +104,13 @@ interface Typed {
 }
 
 const UNKNOWN: TypeInfo = { kind: 'unknown' };
-/** Object types whose code scopes can be complete, so that an unknown name is undeclared (CAL0116). */
-const SAFE_SCOPE_TYPES = new Set(['Table', 'Codeunit', 'Form', 'Page', 'Report']);
+/**
+ * Object types whose code scopes can be complete, so that an unknown name is undeclared (CAL0116).
+ * Forms, pages and reports were added in 0.3.2 and removed again in 0.3.3: their implicit names
+ * (matrix records, request form records, trigger parameters) are not modelled well enough yet,
+ * so unknown names there stay CAL9001 info until the model is confirmed (Timo's gate rule).
+ */
+const SAFE_SCOPE_TYPES = new Set(['Table', 'Codeunit']);
 
 /** Implicit parameters of client triggers (name, type), by trigger name (0.3.2). */
 const TRIGGER_PARAMETERS = new Map<string, [string, string][]>([
@@ -117,6 +122,8 @@ const TRIGGER_PARAMETERS = new Map<string, [string, string][]>([
   ['ONINPUTCHANGE', [['Text', 'TEXT']]],
   ['ONINSERTRECORD', [['BelowxRec', 'BOOLEAN']]],
   ['ONNEWRECORD', [['BelowxRec', 'BOOLEAN']]],
+  ['ONQUERYCLOSEPAGE', [['CloseAction', 'ACTION']]],
+  ['ONQUERYCLOSEFORM', [['CloseAction', 'ACTION']]],
 ]);
 
 /** System option type of FORM.RUNMODAL / PAGE.RUNMODAL results (`ACTION::LookupOK`). */
@@ -258,6 +265,9 @@ export class Binder {
     const add = (v: VariableSymbol) => m.set(v.name.toUpperCase(), v);
     const t = this.node.type;
     const sourceTable = this.sourceTableId();
+    // Codeunit with TableNo: Rec and its fields are visible in OnRun and in every procedure (0.3.3, COD90 FIELDCAPTION).
+    const tableNo = this.codeunitTableNo();
+    if (tableNo !== undefined) add(this.implicitVar('Rec', { kind: 'record', tableId: tableNo }, `Record ${tableNo}`));
     if ((t === 'Page' || t === 'Form') && sourceTable !== undefined) {
       add(this.implicitVar('Rec', { kind: 'record', tableId: sourceTable }, `Record ${sourceTable}`));
       add(this.implicitVar('xRec', { kind: 'record', tableId: sourceTable }, `Record ${sourceTable}`));
@@ -285,6 +295,12 @@ export class Binder {
       else if (t === 'XMLport' && /^(Element|Attribute) Text$/i.test(el.elementType)) add(this.implicitVar(name, { kind: 'simple', name: 'TEXT' }, 'Text', loc));
     }
     return m;
+  }
+
+  private codeunitTableNo(): number | undefined {
+    if (this.node.type !== 'Codeunit') return undefined;
+    const tableNo = Number(/\d+/.exec(String(this.self.properties['TableNo'] ?? ''))?.[0]);
+    return Number.isInteger(tableNo) && tableNo > 0 ? tableNo : undefined;
   }
 
   private sourceTableId(): number | undefined {
@@ -320,6 +336,8 @@ export class Binder {
       const id = this.sourceTableId();
       return id !== undefined ? this.recordCtx({ kind: 'record', tableId: id }) : undefined;
     }
+    const tableNo = this.codeunitTableNo();
+    if (tableNo !== undefined) return this.recordCtx({ kind: 'record', tableId: tableNo });
     return undefined;
   }
 
@@ -487,25 +505,11 @@ export class Binder {
   private bindTriggerProperty(prop: PropertyNode, tableCtx: RecordCtx | undefined, globals: Map<string, VariableSymbol>): void {
     if (!prop.trigger) return;
     const scope = this.newScope(tableCtx);
-    // Codeunit OnRun with TableNo: implicit Rec parameter, whose fields and methods are also
-    // visible unqualified (TESTFIELD(Blocked, FALSE) in OnRun, N1c).
-    if (this.node.type === 'Codeunit' && prop.name.toUpperCase() === 'ONRUN') {
-      const tableNo = Number(/\d+/.exec(String(this.self.properties['TableNo'] ?? ''))?.[0]);
-      if (Number.isInteger(tableNo) && tableNo > 0) {
-        scope.implicitRecord = this.recordCtx({ kind: 'record', tableId: tableNo });
-        scope.implicit.set('REC', {
-          symbolId: `${this.self.symbolId}/implicit:Rec`,
-          name: 'Rec',
-          typeText: `Record ${tableNo}`,
-          type: { kind: 'record', tableId: tableNo },
-          location: this.self.location,
-        });
-      }
-    }
     // Implicit parameters of form/page triggers: OnNextRecord(Steps), OnFindRecord(Which), OnLookup(VAR Text), ...
     if (this.node.type === 'Form' || this.node.type === 'Page' || this.node.type === 'Report' || this.node.type === 'Dataport') {
       for (const [name, typeName] of TRIGGER_PARAMETERS.get(prop.name.toUpperCase()) ?? []) {
-        if (!scope.implicit.has(name.toUpperCase())) scope.implicit.set(name.toUpperCase(), this.implicitVar(name, { kind: 'simple', name: typeName }, typeName));
+        const type = typeName === 'ACTION' ? ACTION_TYPE : { kind: 'simple' as const, name: typeName };
+        if (!scope.implicit.has(name.toUpperCase())) scope.implicit.set(name.toUpperCase(), this.implicitVar(name, type, typeName === 'ACTION' ? 'Action' : typeName));
       }
     }
     this.bindTrigger(prop.trigger, scope, globals, `${this.self.symbolId}/trigger:${prop.name.toUpperCase()}@${prop.start}`, prop.valueSpan);
@@ -784,8 +788,8 @@ export class Binder {
 
   /** Whether every name visible in `scope` is known, so an unresolved name is undeclared (CAL0116). */
   private safeScope(scope: Scope): boolean {
-    // Forms, pages and reports since 0.3.2 (L-Form): their controls are not variables (CurrForm.Name),
-    // data item names must all be known. XMLports and dataports keep unknown names as CAL9001.
+    // Tables and codeunits only (0.3.3): in forms, pages and reports CAL9001 stays until their
+    // implicit names are modelled. Data item names must all be known.
     if (!SAFE_SCOPE_TYPES.has(this.node.type)) return false;
     if (this.implicitsIncomplete) return false;
     if (this.self.extraction !== 'complete') return false;
@@ -910,6 +914,9 @@ export class Binder {
         const callee = this.visitExpression(e.callee, scope, globals);
         const fieldArgs = callee.recordMethod ? RECORD_FIELD_ARGUMENTS.get(callee.recordMethod.name) : undefined;
         const argTypes: (Typed | undefined)[] = [];
+        // Arguments of a method on a receiver of unknown type (CurrForm.Ctrl.MatrixRec.SETFILTER("Period Start"))
+        // may be fields of a record the model cannot see: no undeclared-name findings (0.3.3).
+        const quietArgs = callee.unknownMember || (e.callee.kind === 'member' && !callee.target && !callee.recordMethod && callee.type.kind === 'unknown');
         e.args.forEach((arg, i) => {
           const isFieldArg = fieldArgs && (fieldArgs === 'all' || fieldArgs.includes(i));
           if (isFieldArg && arg.kind === 'ident' && callee.recordMethod) {
@@ -917,9 +924,9 @@ export class Binder {
             argTypes.push(undefined);
           } else {
             this.rowArgument = arg.kind === 'index' ? arg : undefined;
-            if (callee.unknownMember) this.quietNames++;
+            if (quietArgs) this.quietNames++;
             argTypes.push(this.visit(arg, scope, globals));
-            if (callee.unknownMember) this.quietNames--;
+            if (quietArgs) this.quietNames--;
             this.rowArgument = undefined;
           }
         });
@@ -1004,7 +1011,16 @@ export class Binder {
           const sys = lt.target?.kind === 'field' && lt.target.object.uri === '' ? lt.target : undefined;
           // `Type::"3"`: C/SIDE writes option values without a name (blank members, values beyond the
           // OptionString) as their ordinal (A9, 0.3.2). System tables differ between versions: any ordinal.
-          if (/^\d+$/.test(want) && (sys || (lt.type.members[Number(want)]?.trim() ?? '') === '')) return { type: lt.type };
+          if (/^\d+$/.test(want) && !sys) {
+            const n = Number(want);
+            // Beyond the OptionString: C/SIDE stores the ordinal, but no named option has it (Timo's decision, 0.3.3).
+            if (n >= lt.type.members.length) {
+              this.report('CAL0118', 'warning', 'core', `Option ordinal ${n} is beyond the OptionString of ${formatType(lt.type)} (${lt.type.members.length} values, 0..${lt.type.members.length - 1}).`, e.member);
+              return { type: lt.type };
+            }
+            if ((lt.type.members[n]?.trim() ?? '') === '') return { type: lt.type };
+          }
+          if (/^\d+$/.test(want) && sys) return { type: lt.type };
           const names = [...lt.type.members, ...(sys ? localisedSystemOptions(sys.object.id, sys.field.id) : [])];
           if (!names.some((m) => m.trim().toUpperCase() === want)) {
             if (sys) {

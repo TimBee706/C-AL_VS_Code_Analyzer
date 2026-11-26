@@ -447,6 +447,22 @@ class ExportScanner {
         end: this.i,
       };
     }
+    // A value in square brackets (CaptionML=[...], InitValue=[...]) is text up to the closing ']';
+    // C/SIDE doubles a ']' inside it (`InitValue=[a[\]]b]` is `a[\]b`, 0.3.3).
+    if (this.text[this.i] === '[') {
+      let j = this.i + 1;
+      while (j < this.text.length) {
+        if (this.text[j] === ']') {
+          if (this.text[j + 1] === ']') {
+            j += 2;
+            continue;
+          }
+          break;
+        }
+        j++;
+      }
+      if (j < this.text.length) this.i = j + 1;
+    }
     let depthParen = 0;
     let depthBracket = 0;
     let inQuote = false;

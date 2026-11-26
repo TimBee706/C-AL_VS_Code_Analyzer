@@ -66,7 +66,7 @@ Source files are never modified by any command.
 | `--warnings-as-errors` | Fail the gate on warnings (severities stay unchanged). |
 | `--strict-coverage` | Fail the gate when coverage is partial. |
 | `--show-info` | Same as `--severity info`. |
-| `--timeout <seconds>` | Abort after this time (exit 4). |
+| `--timeout <seconds>` | Abort `check`, `symbols`, `build` or `rebuild` after this time (exit 4). Not accepted by `watch` (exit 2, since 0.3.3). |
 | `--target`, `--encoding`, `--dry-run` | `init` options. |
 | `--output <file>` | `baseline`: file to write. |
 
