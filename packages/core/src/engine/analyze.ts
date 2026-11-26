@@ -242,6 +242,22 @@ function applyRuleActions(diagnostics: CalDiagnostic[], rules: Map<string, RuleI
 const yieldToEventLoop = () => new Promise<void>((r) => setImmediate(r));
 
 /**
+ * Yields to the event loop at most every `sliceMs` of work, so a language server stays responsive
+ * (hover, completion, cancellation) while a large project (5000+ objects) is analysed.
+ */
+function timeSlicer(sliceMs = 25): () => Promise<void> | undefined {
+  let last = performance.now();
+  return () => {
+    const now = performance.now();
+    if (now - last < sliceMs) return undefined;
+    last = now;
+    return yieldToEventLoop().then(() => {
+      last = performance.now();
+    });
+  };
+}
+
+/**
  * Full project analysis on a consistent snapshot: discover → decode → parse export → collect
  * declarations → bind → coverage (§8). Pure with respect to the file system: nothing is written.
  */
@@ -343,14 +359,13 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   const onlyKeys = opts.only ? new Set(opts.only.map((f) => pathKey(f))) : undefined;
   const total = discovered.files.length;
   const files: FileAnalysis[] = [];
+  const slice = timeSlicer();
 
   // read + parse
   for (let i = 0; i < discovered.files.length; i++) {
     checkCancelled(opts.signal);
-    if (i % 50 === 0) {
-      opts.onProgress?.({ phase: 'parse', done: i, total });
-      await yieldToEventLoop();
-    }
+    if (i % 50 === 0) opts.onProgress?.({ phase: 'parse', done: i, total });
+    await slice();
     const d = discovered.files[i];
     const checked = !onlyKeys || onlyKeys.has(pathKey(d.absolutePath));
     const overlay = opts.overlays?.get(pathKey(d.absolutePath));
@@ -396,7 +411,10 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   const index = new ProjectIndex();
   index.external = new ExternalObjects(config.platform.objects);
   index.extraFunctions = new Set(config.platform.functions.map((f) => f.toUpperCase()));
-  for (const fa of files) {
+  for (let i = 0; i < files.length; i++) {
+    const fa = files[i];
+    if (i % 50 === 0) checkCancelled(opts.signal);
+    await slice();
     const cached = (fa as FileAnalysis & { cachedObjects?: ObjectSymbol[] }).cachedObjects;
     if (cached) {
       delete (fa as FileAnalysis & { cachedObjects?: ObjectSymbol[] }).cachedObjects;
@@ -445,6 +463,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   if (profile) {
     for (const fa of files) {
       if (fa.objects.length !== 1 || !fa.checked || !fa.parse) continue;
+      await slice();
       fa.diagnostics.push(...profileDiagnostics(fa.file, fa.parse.objects[0], profile));
     }
   }
@@ -456,10 +475,8 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     if (fa.objects.length !== 1 || !fa.checked || !fa.parse) continue;
     const sym = fa.objects[0];
     if (index.get(sym.type, sym.id) !== sym) continue; // duplicate: not bound
-    if (bound % 50 === 0) {
-      opts.onProgress?.({ phase: 'bind', done: bound, total: index.size });
-      await yieldToEventLoop();
-    }
+    if (bound % 50 === 0) opts.onProgress?.({ phase: 'bind', done: bound, total: index.size });
+    await slice();
     const binder = new Binder(fa.file, fa.parse!.objects[0], sym, index);
     fa.bind = binder.bind();
     fa.diagnostics.push(...fa.bind.diagnostics);
@@ -471,7 +488,12 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   const rules = ruleCatalog(config.analysis, loaded.ruleset);
   const ruleById = new Map(rules.map((r) => [r.id.toUpperCase(), r]));
   const activeCops = new Set(rules.filter((r) => r.analyzer !== 'core' && r.effectiveAction !== 'None').map((r) => r.id));
-  for (const fa of files) {
+  for (let i = 0; i < files.length; i++) {
+    const fa = files[i];
+    if (activeCops.size) {
+      if (i % 50 === 0) checkCancelled(opts.signal);
+      await slice();
+    }
     if (activeCops.size && fa.bind && fa.parse) {
       for (const f of runCops(fa.file.text, fa.parse.objects[0], activeCops)) {
         const rule = COP_RULE_BY_ID.get(f.id)!;

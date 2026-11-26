@@ -126,6 +126,51 @@ describe('0.2 false positives from a real Classic project', () => {
     const a = await analyzeProject({ root });
     expect(own(a, 'COD60016.TXT')).toEqual([]);
   });
+
+  it('field-name arguments of a system-table record are not resolved in the own table (Field.SETRANGE(FieldName, ...))', async () => {
+    // TAB711/TAB7903: inside table code, FieldName used to bind to the implicit FIELDNAME method (CAL0105).
+    const root = project({
+      'TAB60017.TXT': `OBJECT Table 60017 T60017
+{
+${OP}  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Code                ;Code20        }
+  }
+  KEYS
+  {
+    {    ;Code                                    ;Clustered=Yes }
+  }
+  CODE
+  {
+
+    PROCEDURE Check@1(RelTableNo@1000 : Integer);
+    VAR
+      Field@1001 : Record 2000000041;
+    BEGIN
+      IF (Field.TableName = '') OR (Field.FieldName = '') THEN
+        EXIT;
+      Field.SETRANGE(TableName,Field.TableName);
+      Field.SETRANGE(FieldName,Field.FieldName);
+      Field.SETRANGE(TableNo,RelTableNo);
+      Field.SETRANGE(FieldName,'Description');
+      Field.SETRANGE(Type,Field.Type::Text);
+      Field.SETRANGE();
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`,
+    });
+    const a = await analyzeProject({ root });
+    const found = a.diagnostics.filter((d) => d.file === 'Objects/TAB60017.TXT').map((d) => `${d.id}: ${d.message}`);
+    // Only the deliberately wrong SETRANGE() without arguments is reported.
+    expect(found).toEqual([expect.stringMatching(/^CAL0105: .*SETRANGE/)]);
+  });
 });
 
 describe('0.2 encodings', () => {
