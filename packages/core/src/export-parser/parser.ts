@@ -33,6 +33,8 @@ class ExportScanner {
   payload = 0;
   /** Row nesting depth: FIELDS/KEYS are table definitions only at object level (depth 0). */
   private rowDepth = 0;
+  /** Name of the section whose rows are being parsed. */
+  private section = '';
 
   constructor(readonly text: string) {}
 
@@ -103,6 +105,9 @@ class ExportScanner {
       else break;
       this.skipWs();
     }
+    if (objects.length === 0 && this.diagnostics.length === 0) {
+      this.diagnostics.push({ id: 'CAL0003', message: 'File is empty or contains only whitespace; it holds no C/AL object.', start: 0, end: 0, severity: 'warning', category: 'core' });
+    }
     if (objects.length > 1) {
       for (const extra of objects.slice(1)) {
         this.error(
@@ -120,7 +125,14 @@ class ExportScanner {
       structuralOnly += r.structuralOnlySections;
       unanalysed += r.unanalysedProperties;
     }
-    return { objects, diagnostics: this.diagnostics, structuralOnlySections: structuralOnly, payloadSections: this.payload, unanalysedProperties: unanalysed };
+    const seen = new Set<string>();
+    const diagnostics = this.diagnostics.filter((d) => {
+      const k = `${d.id}|${d.start}|${d.message}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    return { objects, diagnostics, structuralOnlySections: structuralOnly, payloadSections: this.payload, unanalysedProperties: unanalysed };
   }
 
   private parseObject(): ObjectNode | undefined {
@@ -172,7 +184,9 @@ class ExportScanner {
   }
 
   private looksLikeNestedSection(): boolean {
-    const m = /^([A-Z][A-Z0-9\-]*)\s*\{/i.exec(this.text.slice(this.i, this.i + 80));
+    const re = /([A-Z][A-Z0-9\-]*)\s*\{/iy;
+    re.lastIndex = this.i;
+    const m = re.exec(this.text);
     return !!m && KNOWN_SECTIONS.has(m[1].toUpperCase());
   }
 
@@ -210,6 +224,12 @@ class ExportScanner {
     }
     if (PAYLOAD_SECTIONS.has(name)) {
       const marker = `END_OF_${name}`;
+      this.skipWs();
+      if (this.text[this.i] === '}') {
+        // empty payload block (`RDLDATA { }`), written by C/SIDE for reports without a layout
+        this.i++;
+        return { ...base, kind: 'payload', end: this.i, semanticSupport: 'supported' };
+      }
       const at = this.text.indexOf(marker, this.i);
       if (at < 0) {
         this.error(`Embedded ${name} payload is not terminated by ${marker}.`, start, nameSpan.end);
@@ -242,7 +262,10 @@ class ExportScanner {
       this.structuralOnly++;
       return { ...base, kind: 'properties', properties, end: this.i, semanticSupport: 'structural-only' };
     }
+    const outer = this.section;
+    this.section = name;
     const rows = this.parseRows();
+    this.section = outer;
     if (rows === undefined) return undefined;
     if (name === 'FIELDS' && this.rowDepth === 0) {
       const fields = rows.map((r) => this.toField(r)).filter((f): f is FieldNode => !!f);
@@ -314,6 +337,9 @@ class ExportScanner {
   }
 
   private parseRowInner(): RowNode | undefined {
+    // Field rows `{ Id ; Enabled ; Name ; Type ; Properties }`: the name column may contain '='
+    // (`Check = TRUE`), so the first four columns are always positional.
+    const minColumns = this.rowDepth === 1 && this.section === 'FIELDS' ? 4 : 1;
     const start = this.i;
     this.i++; // '{'
     const row: RowNode = { columns: [], properties: [], nested: [], start, end: start };
@@ -346,7 +372,7 @@ class ExportScanner {
         row.nested.push(section);
         continue;
       }
-      if (row.columns.length > 0 && PROPERTY_START.test(rest)) {
+      if (row.columns.length >= minColumns && PROPERTY_START.test(rest)) {
         const prop = this.parseProperty(true);
         if (!prop) return undefined;
         row.properties.push(prop);
@@ -391,7 +417,10 @@ class ExportScanner {
     this.skipInlineWs();
     const valueStart = this.i;
     // embedded row block: ActionList=ACTIONS { ... }, MenuItems=MENUITEMS { ... }
-    const block = /^(ACTIONS|MENUITEMS)\s*\{/.exec(this.text.slice(this.i, this.i + 32));
+    // (C/SIDE indents the opening brace deeply on the next line, so do not cut the lookahead short)
+    const blockRe = /(ACTIONS|MENUITEMS)\s*\{/y;
+    blockRe.lastIndex = this.i;
+    const block = blockRe.exec(this.text);
     if (block) {
       const kwSpan = { start: this.i, end: this.i + block[1].length };
       this.i = kwSpan.end;
@@ -458,8 +487,9 @@ class ExportScanner {
       id: Number(row.columns[0]),
       idSpan: spans[0],
       enabled: row.columns[1],
-      name: row.columns[2],
-      nameSpan: spans[2],
+      // `[DELETEALL;]`: names with special characters are quoted in square brackets
+      name: /^\[.*\]$/s.test(row.columns[2]) ? row.columns[2].slice(1, -1) : row.columns[2],
+      nameSpan: /^\[.*\]$/s.test(row.columns[2]) ? { start: spans[2].start + 1, end: spans[2].end - 1 } : spans[2],
       dataType,
       dataTypeSpan: spans[3],
       baseType: (tm?.[1] ?? dataType).toUpperCase(),

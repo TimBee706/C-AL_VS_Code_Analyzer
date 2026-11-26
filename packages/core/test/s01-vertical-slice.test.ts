@@ -84,7 +84,7 @@ describe('S01 vertical slice', () => {
     const root = copyFixture();
     editCp850(path.join(root, 'Codeunits/COD50000.TXT'), 'IF Customer.IsBlocked THEN', 'IF Customer.CheckName THEN');
     const a = await analyzeProject({ root });
-    expect(a.diagnostics.filter((d) => d.severity === 'error').map((d) => d.id)).toEqual(['CAL0104']);
+    expect(a.diagnostics.filter((d) => d.severity === 'error').map((d) => d.id)).toEqual(['CAL0114', 'CAL0104']);
   });
 
   it('duplicate object identities are blocked, not merged (WS-004)', async () => {

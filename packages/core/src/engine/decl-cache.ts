@@ -1,6 +1,8 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import type { ObjectSymbol } from '../symbols/model';
+import type { CalDiagnostic } from '../analyzers/diagnostics';
 import { MARKER_FILE, PACKAGE_SCHEMA_VERSION } from '../symbols/packages';
 import { PLATFORM_MODEL_VERSION } from '../platform-model/builtins';
 import { TOOL_VERSION } from '../version';
@@ -11,12 +13,88 @@ interface Entry {
   extractionGap: boolean;
   /** The export parser reported errors for this file. */
   parseErrors: boolean;
+  /** Result of the last check of this file, valid while `sig` (all declarations + settings) is unchanged. */
+  result?: FileResult;
+}
+
+export interface FileResult {
+  sig: string;
+  diagnostics: CalDiagnostic[];
+  /** Coverage contributions: unsupported constructs, missing external metadata, unresolved static references, unresolved names. */
+  cov: [number, number, number, number];
 }
 
 interface CacheFile {
-  schema: 'calcheck-declarations/1';
+  schema: 'calcheck-declarations/3';
   key: string;
-  entries: Record<string, Entry>;
+  entries: Record<string, StoredEntry>;
+}
+
+/** On disk the file URI is stored once per entry and locations as [line, char, endLine, endChar]. */
+interface StoredEntry {
+  sha256: string;
+  uri: string;
+  objects: unknown[];
+  extractionGap: boolean;
+  parseErrors: boolean;
+  /** Hash of the declarations without source positions (input of the project signature). */
+  decl: string;
+  result?: { sig: string; diagnostics: unknown[]; cov: [number, number, number, number] };
+}
+
+function stripLocations(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(stripLocations);
+  if (!v || typeof v !== 'object') return v;
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) if (k !== 'location' && k !== 'uri') out[k] = stripLocations(x);
+  return out;
+}
+
+/** Hash of declarations that ignores source positions: editing a procedure body keeps it stable. */
+export function declarationHash(objects: ObjectSymbol[], extractionGap: boolean): string {
+  return createHash('sha256').update(JSON.stringify([extractionGap, stripLocations(objects)])).digest('hex').slice(0, 32);
+}
+
+function compact(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(compact);
+  if (!v || typeof v !== 'object') return v;
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (k === 'uri') continue;
+    if (k === 'location' && x && typeof x === 'object') {
+      const r = (x as { range: { start: { line: number; character: number }; end: { line: number; character: number } } }).range;
+      out[k] = [r.start.line, r.start.character, r.end.line, r.end.character];
+    } else out[k] = compact(x);
+  }
+  return out;
+}
+
+function expand(v: unknown, uri: string, top: boolean): unknown {
+  if (Array.isArray(v)) return v.map((x) => expand(x, uri, top));
+  if (!v || typeof v !== 'object') return v;
+  const out: Record<string, unknown> = top ? { uri } : {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (k === 'location' && Array.isArray(x)) {
+      const [a, b, c, d] = x as number[];
+      out[k] = { uri, range: { start: { line: a, character: b }, end: { line: c, character: d } } };
+    } else out[k] = expand(x, uri, false);
+  }
+  return out;
+}
+
+function store(e: Entry, uri: string): StoredEntry {
+  return { sha256: e.sha256, uri, objects: compact(e.objects) as unknown[], extractionGap: e.extractionGap, parseErrors: e.parseErrors, decl: declarationHash(e.objects, e.extractionGap) };
+}
+
+function restore(e: StoredEntry): Entry {
+  const r = e.result;
+  return {
+    sha256: e.sha256,
+    objects: expand(e.objects, e.uri, true) as ObjectSymbol[],
+    extractionGap: e.extractionGap,
+    parseErrors: e.parseErrors,
+    result: r ? { sig: r.sig, diagnostics: expand(r.diagnostics, e.uri, true) as CalDiagnostic[], cov: r.cov } : undefined,
+  };
 }
 
 /**
@@ -26,7 +104,7 @@ interface CacheFile {
  * (`.calbuild/cache/declarations.json`) and is safe to delete at any time.
  */
 export class DeclarationCache {
-  private entries = new Map<string, Entry>();
+  private entries = new Map<string, StoredEntry>();
   private used = new Set<string>();
   private dirty = false;
   hits = 0;
@@ -47,7 +125,7 @@ export class DeclarationCache {
     const cache = new DeclarationCache(file, DeclarationCache.cacheKey(encoding));
     try {
       const raw = JSON.parse(readFileSync(file, 'utf8')) as CacheFile;
-      if (raw.schema === 'calcheck-declarations/1' && raw.key === cache.key) cache.entries = new Map(Object.entries(raw.entries));
+      if (raw.schema === 'calcheck-declarations/3' && raw.key === cache.key) cache.entries = new Map(Object.entries(raw.entries));
     } catch {
       // no cache yet
     }
@@ -56,20 +134,34 @@ export class DeclarationCache {
 
   get(relativePath: string, sha256: string, uri: string): Entry | undefined {
     const e = this.entries.get(relativePath);
-    if (!e || e.sha256 !== sha256 || (e.objects[0] && e.objects[0].uri !== uri)) {
+    if (!e || e.sha256 !== sha256 || e.uri !== uri) {
       this.misses++;
       return undefined;
     }
     this.used.add(relativePath);
     this.hits++;
-    return e;
+    return restore(e);
   }
 
-  set(relativePath: string, entry: Entry): void {
+  set(relativePath: string, entry: Entry, uri = entry.objects[0]?.uri ?? ''): void {
     this.used.add(relativePath);
     const old = this.entries.get(relativePath);
-    if (old && old.sha256 === entry.sha256 && old.objects[0]?.uri === entry.objects[0]?.uri) return;
-    this.entries.set(relativePath, entry);
+    if (old && old.sha256 === entry.sha256 && old.uri === uri) return;
+    this.entries.set(relativePath, store(entry, uri));
+    this.dirty = true;
+  }
+
+  /** Declaration hash of a cached entry (after get/set in this run). */
+  declHash(relativePath: string): string | undefined {
+    return this.entries.get(relativePath)?.decl;
+  }
+
+  /** Stores the check result of a file (diagnostics after rule actions, coverage contributions). */
+  setResult(relativePath: string, result: FileResult): void {
+    const e = this.entries.get(relativePath);
+    if (!e) return;
+    if (e.result?.sig === result.sig) return;
+    e.result = { sig: result.sig, diagnostics: compact(result.diagnostics) as unknown[], cov: result.cov };
     this.dirty = true;
   }
 
@@ -91,7 +183,7 @@ export class DeclarationCache {
       }
       mkdirSync(path.dirname(this.file), { recursive: true });
       writeFileSync(path.join(buildDir, MARKER_FILE), JSON.stringify({ tool: 'cal-workbench', purpose: 'generated build reports and caches; safe to delete' }, null, 2) + '\n');
-      const data: CacheFile = { schema: 'calcheck-declarations/1', key: this.key, entries: Object.fromEntries(this.entries) };
+      const data: CacheFile = { schema: 'calcheck-declarations/3', key: this.key, entries: Object.fromEntries(this.entries) };
       const tmp = `${this.file}.${process.pid}.tmp`;
       writeFileSync(tmp, JSON.stringify(data));
       renameSync(tmp, this.file);

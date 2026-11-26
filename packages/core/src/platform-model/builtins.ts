@@ -5,7 +5,7 @@
  * names are therefore reported as coverage, not as errors, until the model reaches `tested`.
  */
 
-export const PLATFORM_MODEL_VERSION = 'baseline-0.3';
+export const PLATFORM_MODEL_VERSION = 'baseline-0.4';
 
 /** Record data type methods (union over NAV 2009–2018). */
 export const RECORD_METHODS = new Set([

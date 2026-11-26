@@ -63,6 +63,8 @@ interface Options {
   output?: string;
   encoding?: string;
   noCache: boolean;
+  /** Exit 2 when the project has no calconfig.json (no exploration mode in a gate). */
+  requireConfig: boolean;
 }
 
 const IMPLEMENTED = ['init', 'doctor', 'check', 'symbols', 'build', 'rebuild', 'watch', 'rules', 'baseline'];
@@ -94,6 +96,7 @@ Options:
   --rule <id>...           Only print diagnostics with these rule ids (e.g. CAL0101 CC0002).
   --no-baseline            Ignore analysis.baseline and report every finding.
   --no-cache               Do not read or write the declaration cache (.calbuild/cache/).
+  --require-config         Exit 2 if the project has no calconfig.json (instead of exploration mode).
   --warnings-as-errors     Fail the gate on warnings (rule severities stay unchanged).
   --strict-coverage        Fail the gate when coverage is partial.
   --show-info              Also print info-level diagnostics in text output (same as --severity info).
@@ -117,7 +120,7 @@ the objects compile or import; report wrong findings at
 https://github.com/TimBee706/C-AL_VS_Code_Analyzer/issues`;
 
 function parseArgs(argv: string[]): Options | { error: string } | 'help' | 'version' {
-  const o: Options = { project: process.cwd(), format: 'text', status: false, showInfo: false, rest: [], dryRun: false, noBaseline: false, noCache: false };
+  const o: Options = { project: process.cwd(), format: 'text', status: false, showInfo: false, rest: [], dryRun: false, noBaseline: false, noCache: false, requireConfig: false };
   /** Values of a multi-value option: up to the next argument that starts with '--'. */
   const many = (i: number): [string[], number] => {
     const vals: string[] = [];
@@ -151,6 +154,9 @@ function parseArgs(argv: string[]): Options | { error: string } | 'help' | 'vers
         break;
       case '--no-cache':
         o.noCache = true;
+        break;
+      case '--require-config':
+        o.requireConfig = true;
         break;
       case '--output': {
         const v = argv[++i];
@@ -255,6 +261,7 @@ function printText(result: BuildResult, o: Options): void {
       (shown !== result.diagnostics.filter((d) => d.severity !== 'hidden').length ? ` · ${shown} shown` : '') +
       (c.suppressedByBaseline ? ` · ${c.suppressedByBaseline} known finding(s) suppressed by baseline` : ''),
   );
+  if (result.gateReasons?.length) out.push(`Gate failed: ${result.gateReasons.join('; ')}.`);
   out.push(
     `Profile: ${result.targetProfile}${c.profileConfirmed ? '' : ' (not confirmed: exploration mode)'} · Files: ${c.filesDiscovered} discovered, ${c.filesParsed} parsed${c.filesChecked !== c.filesDiscovered ? `, ${c.filesChecked} checked (--files)` : ''} · Objects: ${c.objectsIndexed}`,
   );
@@ -521,7 +528,21 @@ async function run(argv: string[]): Promise<number> {
     }
     return EXIT.toolError;
   }
-  if (!loaded.configPath) log('calcheck: no calconfig.json found — exploration mode with default settings; profile not confirmed.');
+  if (!loaded.configPath) {
+    if (o.requireConfig) return toolError(o, `No ${CONFIG_FILE} in ${o.project} (--require-config). Run 'calcheck init --target <profile>'.`, EXIT.toolError);
+    log('calcheck: no calconfig.json found — exploration mode with default settings; profile not confirmed.');
+  }
+  if (['check', 'build', 'rebuild', 'symbols', 'baseline'].includes(o.command) && !(o.command === 'symbols' && o.status)) {
+    // A gate must not pass silently because the configuration points at nothing (K1, K2).
+    const baseline = loaded.config.analysis.baseline;
+    if (baseline && !o.noBaseline && o.command !== 'baseline' && !existsSync(path.resolve(o.project, baseline))) {
+      return toolError(o, `analysis.baseline file not found: ${baseline}. Create it with 'calcheck baseline' or remove the setting from ${CONFIG_FILE}.`, EXIT.toolError);
+    }
+    const discovered = discoverSources(o.project, loaded.config);
+    if (discovered.files.length === 0) {
+      return toolError(o, `No source files found: sources.include (${loaded.config.sources.include.join(', ')}) matches no file in ${o.project}.`, EXIT.toolError);
+    }
+  }
 
   if (o.command === 'rules') return printRules(o, loaded);
 
@@ -595,8 +616,10 @@ async function run(argv: string[]): Promise<number> {
     }
 
     if (o.command === 'rebuild') {
-      removeToolOwnedDirectory(o.project, loaded.config.packages.directory);
-      removeToolOwnedDirectory(o.project, loaded.config.build.directory);
+      for (const dir of [loaded.config.packages.directory, loaded.config.build.directory]) {
+        const kept = removeToolOwnedDirectory(o.project, dir);
+        if (kept.length) log(`calcheck: kept ${kept.length} file(s) in ${dir} that were not created by C/AL Workbench: ${kept.join(', ')}`);
+      }
     }
     const { analysis, written } = await createSymbolPackages(o.project, { loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: o.noBaseline });
     cache?.save();

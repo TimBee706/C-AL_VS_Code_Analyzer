@@ -41,7 +41,7 @@ Profiles for `--target`: `NAV40`, `NAV40SP3`, `NAV50`, `NAV50SP1` (Classic only)
 | `doctor` | Check Node.js, configuration, sources, encoding, packages, write access. | nothing |
 | `check` | Analyse and report. The command for the edit → check loop. | declaration cache in `.calbuild/cache/` |
 | `build` | `check` + symbol packages (`.calpackages/`) + build report (`.calbuild/report.json`). | tool-owned folders |
-| `rebuild` | Delete only tool-owned output, then `build`. | tool-owned folders |
+| `rebuild` | Delete only tool-owned output (other files in the folders are kept and listed), then `build`. | tool-owned folders |
 | `symbols` | Write symbol packages; `--status` only reports their state. | `.calpackages/` |
 | `rules [<id>]` | Rule catalogue with the effective action for this project. | nothing |
 | `baseline` | Record all current findings in `cal.baseline.json` (or `--output`). | the baseline file |
@@ -61,6 +61,7 @@ Source files are never modified by any command.
 | `--rule <id>...` | Only print findings of these rules, e.g. `CAL0101 CC0002`. |
 | `--no-baseline` | Ignore `analysis.baseline` and report every finding. |
 | `--no-cache` | Neither read nor write the declaration cache. |
+| `--require-config` | Exit 2 when the project has no `calconfig.json` instead of running in exploration mode. Recommended for gates. |
 | `--warnings-as-errors` | Fail the gate on warnings (severities stay unchanged). |
 | `--strict-coverage` | Fail the gate when coverage is partial. |
 | `--show-info` | Same as `--severity info`. |
@@ -106,7 +107,9 @@ Lines and columns are one-based. With `--format json` stdout holds one document:
 }
 ```
 
-With output filters the JSON also contains `"shown"` (number of diagnostics after filtering).
+With output filters the JSON also contains `"shown"` (number of diagnostics after filtering). A failed
+gate carries `"gateReasons"`, e.g. `["3 warning(s) with warnings-as-errors"]`; the text output prints the
+same as `Gate failed: …`.
 
 ## Exit codes
 
@@ -114,20 +117,24 @@ With output filters the JSON also contains `"shown"` (number of diagnostics afte
 |---|---|---|
 | `0` | Passed: no errors (warnings allowed unless `--warnings-as-errors`). | — |
 | `1` | Gate failed: errors in the source code. | Fix the reported findings. |
-| `2` | Configuration, I/O or tool error (`calconfig.json`, ruleset, unknown `--files`). | Fix the configuration; **not** the C/AL code. `calcheck doctor` helps. |
+| `2` | Configuration, I/O or tool error (`calconfig.json`, ruleset, unknown `--files`, `sources.include` matches no file, `analysis.baseline` file missing, no `calconfig.json` with `--require-config`). | Fix the configuration; **not** the C/AL code. `calcheck doctor` helps. |
 | `3` | Blocked policy action (e.g. output folder not owned by the tool). | Check the paths. |
 | `4` | Cancelled or `--timeout` reached. | Re-run, longer timeout. |
 
 ## Fast checks of changed files
 
-A full check of a large database export (5000+ objects) takes some ten seconds to a minute. For
-quick feedback after an edit:
+A full check of a large database export (5000+ objects) takes some ten seconds to a minute on the
+first run. The cache `.calbuild/cache/declarations.json` makes the following runs fast:
 
-1. Run `calcheck check` (or `build`) once. It fills the declaration cache
-   `.calbuild/cache/declarations.json`.
-2. After each change run `calcheck check --files <changed files>`. Only these files are parsed and
-   checked; declarations of the other files come from the cache (files that changed on disk are
-   parsed again automatically). The result contains `coverage.filesChecked`.
+1. Run `calcheck check` (or `build`) once. It fills the cache with the declarations and the results
+   of every file.
+2. **Full check again:** files that did not change keep their last result as long as no declaration
+   of the project changed (fields, procedures and their signatures, variables, object properties).
+   Editing a procedure body therefore only re-checks that file; changing a signature re-checks
+   everything. The result is the same as with `--no-cache`.
+3. **`calcheck check --files <changed files>`** checks only these files; declarations of the other
+   files come from the cache (files that changed on disk are parsed again automatically). The result
+   contains `coverage.filesChecked`.
 
 The cache is safe to delete at any time; `--no-cache` disables it.
 

@@ -79,11 +79,11 @@ export function findUnencodable(text: string, encoding: SourceEncoding = 'cp850'
  * so this only ever produces a heuristic warning and never changes how the file is decoded.
  * Returns the byte offset of the first UTF-8 sequence, or undefined.
  */
-export function detectUtf8Suspicion(bytes: Uint8Array): { offset: number; sequences: number } | undefined {
+export function detectUtf8Suspicion(bytes: Uint8Array): { offset: number; sequences: number; bom?: boolean } | undefined {
   let first = -1;
   let sequences = 0;
   let i = 0;
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return { offset: 0, sequences: 1 }; // UTF-8 BOM
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return { offset: 0, sequences: 1, bom: true }; // UTF-8 BOM
   while (i < bytes.length) {
     const b = bytes[i];
     if (b < 0x80) {

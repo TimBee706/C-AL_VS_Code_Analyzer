@@ -340,6 +340,9 @@ export class CalParser {
     if (this.isIdentifierToken(this.peek())) {
       returnName = this.identifier();
       this.exportId();
+    } else {
+      // unnamed return value with an export id: `PROCEDURE X@1(...) @1000 : Text[30];`
+      this.exportId();
     }
     if (this.isPunct(':')) {
       this.next();

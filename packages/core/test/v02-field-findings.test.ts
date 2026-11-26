@@ -241,7 +241,7 @@ describe('0.2 baseline and incremental check', () => {
     const only = path.join(root, 'Objects', 'COD60040.TXT');
     const cache2 = DeclarationCache.load(root, '.calbuild', 'cp850');
     const part = await analyzeProject({ root, only: [only], declarationCache: cache2 });
-    expect(cache2.hits).toBe(full.coverage.filesDiscovered - 1);
+    expect(cache2.hits).toBe(full.coverage.filesDiscovered); // the checked file reuses its last result too
     expect(part.coverage.filesChecked).toBe(1);
     expect(part.diagnostics.every((d) => d.file === 'Objects/COD60040.TXT')).toBe(true);
     expect(part.diagnostics.map((d) => d.id)).toEqual(full.diagnostics.filter((d) => d.file === 'Objects/COD60040.TXT').map((d) => d.id));

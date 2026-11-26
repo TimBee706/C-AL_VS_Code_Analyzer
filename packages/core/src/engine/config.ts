@@ -87,7 +87,8 @@ export function validateConfig(raw: unknown): { config: CalConfig; problems: Con
     return { config, problems };
   }
   checkKeys(raw, ['schemaVersion', 'target', 'sources', 'packages', 'build', 'analysis', 'platform'], '', problems);
-  if (raw.schemaVersion !== 1) problems.push({ path: 'schemaVersion', message: `Unsupported schemaVersion ${JSON.stringify(raw.schemaVersion)}; expected 1.` });
+  if (raw.schemaVersion === undefined) problems.push({ path: 'schemaVersion', message: 'schemaVersion is missing: add "schemaVersion": 1 at the top of calconfig.json.' });
+  else if (raw.schemaVersion !== 1) problems.push({ path: 'schemaVersion', message: `Unsupported schemaVersion ${JSON.stringify(raw.schemaVersion)}; this version of calcheck supports schemaVersion 1.` });
 
   if (raw.target !== undefined) {
     if (!isObject(raw.target)) problems.push({ path: 'target', message: "'target' must be an object." });

@@ -40,7 +40,8 @@ calcheck check --files Codeunit/COD50010.txt --format json   # only the changed 
    character, end exclusive), `id`, `message`, `helpUri`. Change only the code they point to.
 4. Exit `2` / `3` / `4`: configuration, policy or timeout problem. **Do not edit C/AL code for it.**
    Read `configProblems[]` or run `calcheck doctor --format json`, fix `calconfig.json`, or ask the user.
-5. Re-run until exit `0`. Use `--timeout 600` for unattended runs.
+5. Re-run until exit `0`. Use `--timeout 600` for unattended runs and `--require-config` so a missing
+   `calconfig.json` fails instead of falling back to exploration mode.
 
 Text output (`calcheck check`) gives one line per finding, `file(line,column): severity ID: message`
 (one-based), which is also convenient for agents that prefer plain text.
@@ -69,8 +70,8 @@ resolves references from the declaration cache. Before handing over, run a full 
 ```markdown
 ## C/AL checks (C/AL Workbench)
 - The C/AL objects are C/SIDE text exports (code page CP850, CRLF). Never convert them to UTF-8.
-- After every change run `calcheck check --files <changed files> --format json`;
-  before finishing run `calcheck check --format json` for the whole project.
+- After every change run `calcheck check --files <changed files> --format json --require-config`;
+  before finishing run `calcheck check --format json --require-config` for the whole project.
 - Exit 1: fix the reported errors (ranges are zero-based). Exit 2/3/4: configuration or tool
   problem — do not change C/AL code for it; run `calcheck doctor` and report to the user.
 - Warnings (CAL0102 objects outside the export, CAL0008 encoding) and CAL9xxx infos do not block.

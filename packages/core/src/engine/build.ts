@@ -31,6 +31,8 @@ export interface BuildResult {
   coverage: Coverage;
   artifacts: { packagesStatus: 'complete' | 'partial' | 'stale' | 'not-written'; packagesDirectory?: string; reportPath?: string };
   configProblems: { path: string; message: string }[];
+  /** Why the gate failed (errors, warnings with --warnings-as-errors, partial coverage with --strict-coverage). */
+  gateReasons?: string[];
 }
 
 /** One-based text line for a diagnostic, shared by the CLI and the VS Code task (problem matcher `$calcheck`). */
@@ -46,16 +48,19 @@ export interface GateOptions {
   strictCoverage?: boolean;
 }
 
-export function evaluateGate(analysis: ProjectAnalysis, gate: GateOptions): { passed: boolean; summary: BuildResult['summary'] } {
+export function evaluateGate(analysis: ProjectAnalysis, gate: GateOptions): { passed: boolean; summary: BuildResult['summary']; reasons: string[] } {
   const errors = analysis.diagnostics.filter((d) => d.severity === 'error').length;
   const warnings = analysis.diagnostics.filter((d) => d.severity === 'warning').length;
   const infos = analysis.diagnostics.filter((d) => d.severity === 'info').length;
   const warningsAsErrors = gate.warningsAsErrors ?? analysis.loaded.config.build.warningsAsErrors;
   const strictCoverage = gate.strictCoverage ?? analysis.loaded.config.build.strictCoverage;
-  let passed = errors === 0;
-  if (warningsAsErrors && warnings > 0) passed = false; // ANA-011: gate only, severities unchanged
-  if (strictCoverage && analysis.coverage.status === 'partial') passed = false; // CLI-006
-  return { passed, summary: { errors, warnings, infos } };
+  const reasons: string[] = [];
+  if (errors > 0) reasons.push(`${errors} error(s)`);
+  // ANA-011: gate only, severities unchanged
+  if (warningsAsErrors && warnings > 0) reasons.push(`${warnings} warning(s) with warnings-as-errors`);
+  // CLI-006
+  if (strictCoverage && analysis.coverage.status === 'partial') reasons.push('coverage is partial with strict-coverage');
+  return { passed: reasons.length === 0, summary: { errors, warnings, infos }, reasons };
 }
 
 export function toBuildResult(
@@ -64,7 +69,7 @@ export function toBuildResult(
   gate: GateOptions,
   artifacts: BuildResult['artifacts'],
 ): { result: BuildResult; exitCode: number } {
-  const { passed, summary } = evaluateGate(analysis, gate);
+  const { passed, summary, reasons } = evaluateGate(analysis, gate);
   const result: BuildResult = {
     schemaVersion: 1,
     command,
@@ -79,6 +84,7 @@ export function toBuildResult(
     artifacts,
     configProblems: analysis.loaded.problems,
   };
+  if (!passed) result.gateReasons = reasons;
   return { result, exitCode: passed ? EXIT.ok : EXIT.gate };
 }
 
@@ -151,13 +157,22 @@ export function symbolPackageStatus(root: string): PackageStatusReport & { direc
  * Delete a generated output directory, but only when it is inside the project, not a symlink
  * and carries the tool marker (CLI-003 rebuild, §9.2).
  */
-export function removeToolOwnedDirectory(root: string, relative: string): void {
+/** Deletes the tool-owned output in `relative`; returns the names of foreign entries that were kept. */
+export function removeToolOwnedDirectory(root: string, relative: string): string[] {
   const dir = path.resolve(root, relative);
   const rel = path.relative(path.resolve(root), dir);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new PackagePolicyError(`Refusing to delete '${relative}': outside the project.`);
-  if (!existsSync(dir)) return;
+  if (!existsSync(dir)) return [];
   if (lstatSync(dir).isSymbolicLink()) throw new PackagePolicyError(`Refusing to delete '${relative}': it is a symbolic link.`);
   const entries = readdirSync(dir);
   if (entries.length > 0 && !entries.includes(MARKER_FILE)) throw new PackagePolicyError(`Refusing to delete '${relative}': not created by C/AL Workbench.`);
-  rmSync(dir, { recursive: true, force: true });
+  // Only what the tool itself writes is deleted; anything else in the folder is kept (K3).
+  const foreign = entries.filter((e) => !TOOL_ENTRY.test(e));
+  // the marker stays while foreign files remain, so the folder is still recognised as tool-owned
+  for (const e of entries) if (TOOL_ENTRY.test(e) && (e !== MARKER_FILE || foreign.length === 0)) rmSync(path.join(dir, e), { recursive: true, force: true });
+  if (foreign.length === 0) rmSync(dir, { recursive: true, force: true });
+  return foreign;
 }
+
+/** Entries written by C/AL Workbench in `.calpackages/` and `.calbuild/`. */
+const TOOL_ENTRY = /^(?:\.cal-workbench|\.lock|\.staging-.*|\.manifest-.*\.tmp|manifest\.json|generations|report\.json(?:\.\d+\.tmp)?|cache)$/;

@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.3.0 — Preview (26.11.2026)
+
+Zweiter Testlauf am echten Navision-4.0-SP3-Projekt (5270 Objekte): Fehlalarme, stille
+Fehlkonfigurationen und Erkennungslücken. Alle Tests nutzen anonymisierte Minimalbeispiele.
+
+**Falsche Meldungen behoben**
+- Leerer `RDLDATA { }`-Block in Reports (vorher CAL0001, der Report wurde nicht geparst).
+- Forms mit `MenuItems=MENUITEMS`, wenn die öffnende Klammer tief eingerückt in der nächsten Zeile
+  steht (vorher „Unexpected content after the end of the object“). Dasselbe galt für verschachtelte
+  Abschnitte in Zeilen.
+- `A[i][j]` zählt wie `A[i,j]` (vorher CAL0111 und Folgefehler).
+- Rückgabewert mit Export-Id: `PROCEDURE X@1(...) @1000 : Text[30];` (vorher CAL0010, Datei ungeparst).
+- Feldnamen mit `=` (`Check = TRUE`) und in eckigen Klammern (`[DELETEALL;]`) – die Tabelle wird
+  wieder indexiert, Zugriffe auf sie werden wieder geprüft.
+- In `WITH Rec DO` hat die Record-Methode Vorrang vor einer eigenen Prozedur gleichen Namens
+  (`SETFILTER` mit 3 Argumenten, vorher CAL0105).
+- Leeres Option-Member über seine Ordnungszahl: `Type::"3"` (vorher CAL0107).
+
+**Kein stilles Grün mehr**
+- `sources.include` ohne Treffer und eine fehlende `analysis.baseline`-Datei sind Konfigurationsfehler
+  (Exit 2).
+- `--require-config`: ohne `calconfig.json` Exit 2 statt Exploration-Modus.
+- Ein durch `--warnings-as-errors`/`--strict-coverage` gescheitertes Gate nennt den Grund
+  (`Gate failed: …`, JSON `gateReasons`).
+- `rebuild` löscht nur noch eigene Artefakte; fremde Dateien in `.calbuild/`/`.calpackages/` bleiben
+  und werden genannt.
+
+**Neue Prüfungen**
+- `CAL0113` Doppelte Deklaration (Feldnummer, Feldname, Variable, Prozedur, Parameter/Lokale).
+- `CAL0114` Prozedur ohne Rückgabewert als Wert verwendet (`IF Check THEN`, `x := Check;`).
+- `CAL0115` Nicht deklarierter Name mit einem Tippfehler Abstand zu einem deklarierten
+  (`CheckTokenz` → `CheckTokens`); andere unbekannte Namen bleiben CAL9001-Info.
+- `CAL0108` auch für Literal-Argumente an Wertparameter (`Take('txt')` bei Integer-Parameter).
+- `CalcFormula` wird wie `TableRelation` geprüft (Zieltabelle, Feld, linke Seite der `WHERE`-Filter,
+  `FIELD(...)` der eigenen Tabelle).
+- Felder der Systemtabellen `Object`, `Field`, `Integer`, `Date`, `AllObj`, `AllObjWithCaption`
+  sind modelliert (z. B. `Object.NoSuchField`, `Object.ID := 'abc'`).
+
+**Meldungen und Leistung**
+- Identische Meldungen (gleiche Regel, Stelle, Text) werden nur einmal ausgegeben.
+- Leere Datei → `CAL0003`; `CAL0008` nennt ein UTF-8-BOM; UTF-8-Dateien bekommen `CAL0006` für
+  Zeichen, die CP850 nicht kennt (z. B. €).
+- `CAL0102` meldet `Form181`-Platzhalternamen einheitlich als `Form 181`.
+- Fehlende `schemaVersion` wird verständlich gemeldet.
+- Der Cache speichert auch die Ergebnisse unveränderter Dateien: ein erneuter Volllauf prüft nur
+  geänderte Dateien, solange sich keine Deklaration ändert (synthetisch 5000 Objekte: 1,6 s → 0,5 s).
+  Der Cache ist rund 30 % kleiner.
+
 ## 0.2.1 — Preview (26.11.2026)
 
 **Falsche Meldungen behoben**
