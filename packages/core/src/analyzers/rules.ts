@@ -95,7 +95,9 @@ const RANK: Record<CalDiagnostic['severity'], number> = { hidden: 0, info: 1, wa
  */
 export function coreActionAllowed(id: string, action: RuleAction): boolean {
   const rule = CORE_RULE_BY_ID.get(id.toUpperCase());
-  if (!rule || action === 'None') return false;
+  if (!rule) return false;
+  if (rule.configurable === 'any') return true;
+  if (action === 'None') return false;
   if (rule.category === 'coverage' && action === 'Hidden') return true;
   return RANK[actionToSeverity(action)] >= RANK[rule.defaultSeverity];
 }

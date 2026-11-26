@@ -128,7 +128,7 @@ export function loadRuleset(root: string, configured: string): RulesetState {
       if (!coreActionAllowed(id, a)) {
         const rule = CORE_RULE_BY_ID.get(id)!;
         state.problems.push({
-          message: `${entry.id} is a core rule (${rule.defaultSeverity}); core diagnostics can be raised but not lowered or disabled (ANA-008).`,
+          message: `${entry.id} is a core rule (${rule.defaultSeverity}); it can be raised but not lowered or disabled (ANA-008). Use a baseline (calcheck baseline) for known findings.`,
           ...span,
         });
         continue;
@@ -167,7 +167,7 @@ export function ruleCatalog(settings: AnalysisSettings, ruleset?: RulesetState):
       defaultAction: def,
       effectiveAction: set ?? def,
       source: set ? 'ruleset' : 'product',
-      configurable: r.category === 'coverage' ? 'raise-or-hide' : 'raise-only',
+      configurable: r.configurable === 'any' ? 'any' : r.category === 'coverage' ? 'raise-or-hide' : 'raise-only',
       helpUri: helpUriFor(r.id),
     });
   }

@@ -111,7 +111,8 @@ describe('S03 object types, NAV 2013+ layout (LNG-001, LNG-012)', () => {
     const root = copyFixture(S03);
     editCp850(path.join(root, 'Objects/PAG50001.TXT'), 'RunObject=Report 50000', 'RunObject=Report 50099');
     const a = await analyzeProject({ root });
-    const d = a.diagnostics.filter((x) => x.severity === 'error');
+    expect(a.diagnostics.filter((x) => x.severity === 'error')).toEqual([]);
+    const d = a.diagnostics.filter((x) => x.severity === 'warning');
     expect(d.map((x) => `${x.file}:${x.id}`)).toEqual(['Objects/PAG50001.TXT:CAL0102']);
     const line = readCp850(path.join(root, 'Objects/PAG50001.TXT')).split('\r\n')[d[0].range.start.line];
     expect(line.slice(d[0].range.start.character, d[0].range.end.character)).toBe('Report 50099');
@@ -175,14 +176,25 @@ describe('S03 unknown regions and malformed rows (LNG-002)', () => {
 });
 
 describe('S03 target profiles (LNG-012, LNG-014)', () => {
-  it('every RTC profile has structural fixture coverage without errors', async () => {
+  it('every profile has structural fixture coverage without errors', async () => {
     for (const p of PROFILES) {
+      if (p.generation < 2009) continue; // Classic-only profiles: see the next test
       const root = withProfile(p.generation === 2009 ? S03_CLASSIC : S03, p.id);
       const a = await analyzeProject({ root });
       expect(errorsOf(a), p.id).toEqual([]);
       expect(idsOf(a, 'CAL0011'), p.id).toEqual([]);
       // object-types set contains [EventSubscriber]/[Integration]: only NAV 2016+ have events
       expect(idsOf(a, 'CAL0012').length, p.id).toBe(p.generation !== 2009 && !p.events ? 2 : 0);
+    }
+  });
+
+  it('Classic-only profiles (NAV 4.0, 5.0) flag pages as unavailable and accept forms and dataports', async () => {
+    for (const p of PROFILES.filter((x) => x.generation < 2009)) {
+      const a = await analyzeProject({ root: withProfile(S03_CLASSIC, p.id) });
+      expect(errorsOf(a), p.id).toEqual([]);
+      const cal0011 = idsOf(a, 'CAL0011');
+      expect(cal0011.length, p.id).toBeGreaterThan(0);
+      expect(cal0011.every((f) => /PAG/i.test(f)), p.id).toBe(true);
     }
   });
 

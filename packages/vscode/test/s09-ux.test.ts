@@ -108,7 +108,7 @@ describe('S09 F1 commands and translation (UX-001)', () => {
 
   it('contributes every command of UX-001 with its German title', () => {
     const titles = Object.fromEntries((pkg.contributes.commands as { command: string; title: string }[]).map((c) => [de[c.title.slice(1, -1)], c.command]));
-    for (const title of ['Projekt einrichten', 'Projektübersicht öffnen', 'Symbolpakete erstellen', 'Symbolpakete neu erstellen', 'Symbolstatus anzeigen', 'Projekt prüfen', 'Projekt bauen', 'Projekt vollständig neu bauen', 'Buildbericht öffnen', 'Analyzer konfigurieren', 'Regel konfigurieren', 'Ruleset öffnen'])
+    for (const title of ['calconfig.json anlegen (Projekt einrichten)', 'Projektübersicht öffnen', 'Symbolpakete erstellen', 'Symbolpakete neu erstellen', 'Symbolstatus anzeigen', 'Projekt prüfen', 'Projekt bauen', 'Projekt vollständig neu bauen', 'Buildbericht öffnen', 'Analyzer konfigurieren', 'Regel konfigurieren', 'Ruleset öffnen'])
       expect(titles[title], title).toBeDefined();
     const src = readFileSync(path.join(EXT, 'src/extension.ts'), 'utf8');
     for (const c of pkg.contributes.commands as { command: string }[]) expect(src, c.command).toContain(`registerCommand('${c.command}'`);

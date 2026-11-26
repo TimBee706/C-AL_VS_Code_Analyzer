@@ -6,6 +6,8 @@ import { analyzeProject, detectUtf8Suspicion, discoverSources, loadConfig, pathK
 import { copyFixture, editCp850, readCp850, writeCp850 } from '../../../test-support/fixtures';
 
 const errorsOf = (a: Awaited<ReturnType<typeof analyzeProject>>) => a.diagnostics.filter((d) => d.severity === 'error').map((d) => `${d.file}:${d.id}`);
+/** Errors and warnings: missing objects (CAL0102) are warnings since 0.2. */
+const problemsOf = (a: Awaited<ReturnType<typeof analyzeProject>>) => a.diagnostics.filter((d) => d.severity === 'error' || d.severity === 'warning').map((d) => `${d.file}:${d.id}`);
 
 describe('S02 discovery and identity (WS-001..WS-005)', () => {
   it('folder names carry no identity: moving a file keeps the object (WS-001, WS-002)', async () => {
@@ -30,8 +32,9 @@ describe('S02 discovery and identity (WS-001..WS-005)', () => {
     const a = await analyzeProject({ root });
     expect(a.index.get('Table', 50001)).toBeDefined();
     expect(a.index.get('Table', 50000)).toBeUndefined();
-    // codeunit and page still point to 50000: one error per declaration/property, no member cascade
-    expect(errorsOf(a)).toEqual([
+    // codeunit and page still point to 50000: one warning per declaration/property, no member cascade
+    expect(errorsOf(a)).toEqual([]);
+    expect(problemsOf(a)).toEqual([
       'Codeunits/COD50000.TXT:CAL0102', // TableNo=50000
       'Codeunits/COD50000.TXT:CAL0102',
       'Codeunits/COD50000.TXT:CAL0102',
@@ -53,8 +56,8 @@ describe('S02 discovery and identity (WS-001..WS-005)', () => {
     rmSync(path.join(root, 'Tables/TAB50000.TXT'));
     const a = await analyzeProject({ root });
     expect(a.coverage.filesDiscovered).toBe(2);
-    expect(errorsOf(a).every((e) => e === 'Codeunits/COD50000.TXT:CAL0102' || e === 'Pages/PAG50000.TXT:CAL0102')).toBe(true);
-    expect(errorsOf(a).length).toBeGreaterThan(0);
+    expect(problemsOf(a).every((e) => e === 'Codeunits/COD50000.TXT:CAL0102' || e === 'Pages/PAG50000.TXT:CAL0102')).toBe(true);
+    expect(problemsOf(a).length).toBeGreaterThan(0);
   });
 
   it('respects include/exclude globs case-insensitively and always excludes generated folders (WS-001, WS-005)', () => {

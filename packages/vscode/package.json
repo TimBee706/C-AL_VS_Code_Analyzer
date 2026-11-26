@@ -1,8 +1,8 @@
 {
   "name": "cal-workbench-vscode",
   "displayName": "C/AL Workbench",
-  "description": "Database-free C/AL development for Dynamics NAV text exports: symbol packages, live diagnostics, go to definition.",
-  "version": "0.1.0",
+  "description": "Agent-friendly static analysis for C/AL (Navision 4.0 \u2013 NAV 2018): find compile errors in your text exports in VS Code before importing them into C/SIDE.",
+  "version": "0.2.0",
   "private": true,
   "publisher": "TimoBeermann",
   "license": "MIT",
@@ -27,9 +27,13 @@
     "cal",
     "dynamics nav",
     "navision",
+    "c/side",
+    "classic client",
     "static analysis",
     "linter",
-    "language server"
+    "language server",
+    "copilot",
+    "agent"
   ],
   "engines": {
     "vscode": "^1.95.0"
@@ -136,6 +140,11 @@
         "command": "calWorkbench.configureDefaultBuildTask",
         "title": "%command.configureDefaultBuildTask%",
         "category": "C/AL"
+      },
+      {
+        "command": "calWorkbench.copyCliCommand",
+        "title": "%command.copyCliCommand%",
+        "category": "C/AL"
       }
     ],
     "configuration": {
@@ -152,6 +161,11 @@
           "type": "boolean",
           "default": true,
           "description": "%config.statusBar%"
+        },
+        "calWorkbench.cli.addToTerminalPath": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.cliPath%"
         }
       }
     },
@@ -255,8 +269,8 @@
     "test:e2e": "node test-e2e/run.mjs"
   },
   "devDependencies": {
-    "@cal-workbench/core": "0.1.0",
-    "@cal-workbench/language-server": "0.1.0",
+    "@cal-workbench/core": "0.2.0",
+    "@cal-workbench/language-server": "0.2.0",
     "@types/vscode": "1.95.0",
     "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "4.1.0",

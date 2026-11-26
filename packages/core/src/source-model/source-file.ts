@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { decode, SourceEncoding } from './encoding';
+import { decode, detectUtf8Suspicion, SourceEncoding } from './encoding';
 import { LineMap } from './line-map';
 
 /**
@@ -31,7 +31,10 @@ export function sourceFileFromBytes(
   bytes: Uint8Array,
   meta: { uri: string; path?: string; relativePath: string; encoding?: SourceEncoding },
 ): SourceFile {
-  const encoding = meta.encoding ?? 'cp850';
+  // A file that is detectably UTF-8 (BOM, or only well-formed multi-byte sequences) is analysed as
+  // UTF-8 so names match; CAL0008 tells the user that C/SIDE will not import it correctly.
+  const configured = meta.encoding ?? 'cp850';
+  const encoding: SourceEncoding = configured !== 'utf8' && detectUtf8Suspicion(bytes) ? 'utf8' : configured;
   const text = decode(bytes, encoding);
   return {
     uri: meta.uri,

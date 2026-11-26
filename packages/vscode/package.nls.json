@@ -1,5 +1,5 @@
 {
-  "command.setupProject": "Set Up Project",
+  "command.setupProject": "Create calconfig.json (set up project)",
   "command.createSymbolPackages": "Create Symbol Packages",
   "command.rebuildSymbolPackages": "Rebuild Symbol Packages",
   "command.showSymbolStatus": "Show Symbol Status",
@@ -17,5 +17,7 @@
   "command.rebuildProject": "Rebuild project completely",
   "command.openBuildReport": "Open build report",
   "command.configureDefaultBuildTask": "Use calcheck as default build task",
-  "config.statusBar": "Show the C/AL project state (profile, limitations) in the status bar."
+  "config.statusBar": "Show the C/AL project state (profile, limitations) in the status bar.",
+  "command.copyCliCommand": "Copy calcheck command line (for agents outside VS Code)",
+  "config.cliPath": "Put the bundled calcheck CLI on the PATH of integrated terminals, so agents (GitHub Copilot CLI, Claude Code, ...) running there can call `calcheck`. Requires Node.js 22.12 or later."
 }

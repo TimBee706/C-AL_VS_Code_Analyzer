@@ -71,12 +71,12 @@ describe('S01 vertical slice', () => {
     expect(readCp850(cuPath)).not.toContain('MODIFYY');
   });
 
-  it('missing table: one error at the declaration, no cascade of member errors (PKG-009)', async () => {
+  it('missing table: one warning at the declaration, no cascade of member errors (PKG-009)', async () => {
     const root = copyFixture();
     editCp850(path.join(root, 'Codeunits/COD50000.TXT'), 'Customer@1000 : Record 50000', 'Customer@1000 : Record 18');
     const a = await analyzeProject({ root });
-    const errors = a.diagnostics.filter((d) => d.severity === 'error');
-    expect(errors.map((e) => e.id)).toEqual(['CAL0102']);
+    expect(a.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    expect(a.diagnostics.filter((d) => d.severity === 'warning').map((e) => e.id)).toEqual(['CAL0102']);
     expect(a.coverage.unresolvedStaticReferences).toBe(1);
   });
 

@@ -1,9 +1,16 @@
 # Core diagnostics
 
-Core diagnostics come from parsing and binding. They are always active and cannot be disabled or
-downgraded by rulesets (ANA-001, ANA-008); a ruleset may raise them (e.g. `CAL0109` → `Error`).
-Coverage boundaries (`CAL9xxx`) may also be set to `Hidden`; their coverage counters stay unchanged.
+Core diagnostics come from parsing and binding. Rules about code correctness are always active and
+cannot be disabled or downgraded by rulesets (ANA-001, ANA-008); a ruleset may raise them (e.g.
+`CAL0109` → `Error`). Rules about the **project context** — objects that are not part of the export
+(`CAL0102`), UTF-8 files (`CAL0008`), object types outside the profile (`CAL0011`) — may be set to any
+action including `None`. Coverage boundaries (`CAL9xxx`) may be set to `Hidden` or raised (e.g.
+`CAL9001` → `Error` for a strict gate); their coverage counters stay unchanged. Known findings of a
+legacy code base are best handled with a baseline (`calcheck baseline`, see [cli.md](../cli.md)).
 Optional cops are listed in [cops.md](cops.md).
+
+calcheck is not the C/SIDE compiler: it can miss errors and, rarely, report code that compiles.
+Please report such cases at <https://github.com/TimBee706/C-AL_VS_Code_Analyzer/issues>.
 
 | ID | Severity | Meaning |
 |---|---|---|
@@ -12,15 +19,15 @@ Optional cops are listed in [cops.md](cops.md).
 | <a id="cal0003"></a>CAL0003 | warning | File matched the include globs but contains no `OBJECT` header. Narrow `sources.include`. |
 | <a id="cal0004"></a>CAL0004 | error | Duplicate object identity `(type, id)`; the object is not indexed until resolved (WS-004). |
 | <a id="cal0005"></a>CAL0005 | error | File could not be read (I/O, size limit). |
-| <a id="cal0006"></a>CAL0006 | warning | Open editor text contains characters that CP850 cannot store; saving would lose them (WS-010). At most 20 per file. |
+| <a id="cal0006"></a>CAL0006 | warning | Open editor text contains characters that the configured code page (`sources.encoding`) cannot store; saving would lose them (WS-010). At most 20 per file. |
 | <a id="cal0007"></a>CAL0007 | error (configuration) | `calconfig.json` is invalid. Reported on the config file, never as a source error; CLI exits with 2 (CLI-005). |
-| <a id="cal0008"></a>CAL0008 | warning (heuristic) | File bytes look like UTF-8 (e.g. `Ã¤` sequences); the export was probably re-saved in the wrong encoding. |
-| <a id="cal0011"></a>CAL0011 | warning | Object type does not exist in the confirmed target profile (Form/Dataport from NAV 2013 on, Query before NAV 2013). Not reported in exploration mode. |
+| <a id="cal0008"></a>CAL0008 | warning (heuristic, configurable) | The file is stored as UTF-8 (BOM or only well-formed UTF-8 sequences). It is analysed as UTF-8 so names match, but C/SIDE imports text files in its code page: convert it before importing, or umlauts are garbled. |
+| <a id="cal0011"></a>CAL0011 | warning (configurable) | Object type does not exist in the confirmed target profile (Page before NAV 2009, Form/Dataport from NAV 2013 on, Query before NAV 2013). Not reported in exploration mode. |
 | <a id="cal0012"></a>CAL0012 | warning | Event attribute (`EventSubscriber`, `Integration`, `Business`) in a profile without events (before NAV 2016). |
 | <a id="cal0013"></a>CAL0013 | warning | Data type or attribute not available in the confirmed target profile (S05): `Query` and `FilterPageBuilder` before NAV 2013, `Notification` before NAV 2017, `DotNet` in NAV 2009/2009 SP1, `Form`/`Dataport` variables from NAV 2013, `[TryFunction]` before NAV 2016. Not reported in exploration mode. |
 | <a id="cal0010"></a>CAL0010 | error | C/AL syntax error inside code (triggers, procedures). Parsing recovers locally. |
-| <a id="cal0101"></a>CAL0101 | error | Member is not a field, procedure or built-in method of the referenced table; also field-name arguments of `SETRANGE`, `TESTFIELD`, `CALCFIELDS`, … |
-| <a id="cal0102"></a>CAL0102 | error | A statically referenced object (`Record 18`, `Codeunit 80`, `CODEUNIT::"Sales-Post"`, `SourceTable=Table18`, `RunObject=Page 21`, `DataItemTable`, `CardPageID`, …) is not part of the project. Member checks on it are skipped (no cascade). |
+| <a id="cal0101"></a>CAL0101 | error | Member is not a field, procedure or built-in method of the referenced table; also field-name arguments of `SETRANGE`, `TESTFIELD`, `CALCFIELDS`, … and fields in `TableRelation` (target field, `WHERE` filter fields, `FIELD(...)` and `IF` conditions of the own table). |
+| <a id="cal0102"></a>CAL0102 | warning (configurable) | A statically referenced object (`Record 18`, `Codeunit 80`, `CODEUNIT::"Sales-Post"`, `SourceTable=Table18`, `RunObject=Page 21`, `LookupFormID=Form801`, `TableRelation`, …) is not part of the analysed files. The database may still contain it: add it to the export, declare it in `calconfig.json` (`platform.objects`), lower the rule or record it in a baseline. System tables (ids ≥ 2000000000, `Object`, `Field`, `Session`, `Windows Language`, …) are always known. Member checks on missing objects are skipped (no cascade). Until 0.1 this was an error. |
 | <a id="cal0103"></a>CAL0103 | error | Not a procedure of the referenced codeunit. |
 | <a id="cal0104"></a>CAL0104 | error | Procedure is `LOCAL` to another object. |
 | <a id="cal0105"></a>CAL0105 | error | Wrong number of arguments for a user procedure (also `Proc;` without parentheses) or a documented record method (`SETRANGE` 1–3, `RESET` 0, …). Methods without a modelled arity are not checked. |
@@ -29,8 +36,9 @@ Optional cops are listed in [cops.md](cops.md).
 | <a id="cal0108"></a>CAL0108 | error | A literal of an incompatible type is assigned (e.g. text to Integer, number to Boolean). Only literals are checked; other expressions are not type-checked yet. |
 | <a id="cal0109"></a>CAL0109 | warning | A text literal is longer than the target `Text[n]`/`Code[n]`; this overflows at runtime. |
 | <a id="cal0110"></a>CAL0110 | error | `EXIT(value)` in a procedure that has no return value. |
+| <a id="cal0112"></a>CAL0112 | error | An object is referenced by a name that several objects of the project share; the reference cannot be resolved. |
 | <a id="cal0111"></a>CAL0111 | error | Index count does not match the array dimensions, or a non-indexable value (record, Integer, Decimal, …) is indexed. Text/Code index access is allowed. |
-| <a id="cal9001"></a>CAL9001 | info (coverage) | Simple name not resolved by the current platform model. Reported as an analysis boundary, not an error, until the built-in model is `tested`. |
+| <a id="cal9001"></a>CAL9001 | info (coverage) | Simple name not resolved by the current platform model (unknown variable, function or system function). Reported as an analysis boundary, not an error, until the built-in model is `tested`. For a strict gate raise it to `Error` in the ruleset and declare add-on/system functions the model does not know in `platform.functions`. |
 | <a id="cal9002"></a>CAL9002 | info (coverage) | A section is preserved structurally only; its content is not analysed. |
 | <a id="cal9003"></a>CAL9003 | info (coverage) | Reserved: external/dynamic types (DotNet, Automation, Variant, RecordRef) — members not checked. Currently counted in `coverage.missingExternalMetadata` only. |
 

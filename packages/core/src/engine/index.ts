@@ -7,3 +7,5 @@ export * from './ruleset';
 export * from './setup';
 export * from './language-services';
 export * from './overview';
+export * from './decl-cache';
+export * from './baseline';

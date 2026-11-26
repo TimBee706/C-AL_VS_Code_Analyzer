@@ -4,3 +4,4 @@
 *.TXT -text -diff
 *.txt -text -diff
 fixtures/** -text -diff linguist-vendored
+*.cmd text eol=crlf

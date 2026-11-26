@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { parseExport } from '../export-parser/parser';
 import type { ExportParseResult } from '../export-parser/model';
 import { SourceFile, sha256, sourceFileFromBytes, sourceFileFromText } from '../source-model/source-file';
-import { detectUtf8Suspicion, findUnencodable } from '../source-model/encoding';
+import { ConfigEncoding, detectUtf8Suspicion, findUnencodable } from '../source-model/encoding';
 import { CalDiagnostic, helpUriFor, sortDiagnostics } from '../analyzers/diagnostics';
 import { extractObjectSymbol } from '../symbols/extract';
 import { ProjectIndex } from '../symbols/index-store';
@@ -20,6 +20,9 @@ import { runCops } from '../analyzers/cops';
 import { actionToSeverity, COP_RULE_BY_ID, copHelpUri, RuleInfo } from '../analyzers/rules';
 import { ruleCatalog } from './ruleset';
 import { CONFIG_FILE, loadConfig, LoadedConfig, locateConfigProblem } from './config';
+import { DeclarationCache } from './decl-cache';
+import { applyBaseline, loadBaseline } from './baseline';
+import { ExternalObjects } from '../platform-model/system-objects';
 
 /** Hard per-file limit (§9.2: payload sizes). Larger files are reported, not parsed. */
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -33,6 +36,8 @@ export interface FileAnalysis {
   diagnostics: CalDiagnostic[];
   /** File could not be fully extracted (syntax/structure errors, multiple objects, read error). */
   extractionGap: boolean;
+  /** False when the file only contributed declarations (`check --files`): not bound, no diagnostics. */
+  checked: boolean;
 }
 
 export interface Coverage {
@@ -48,6 +53,10 @@ export interface Coverage {
   unresolvedNames: number;
   /** Profile not confirmed in calconfig.json: exploration mode (§3.3). */
   profileConfirmed: boolean;
+  /** Files whose code was checked; smaller than filesDiscovered with `check --files`. */
+  filesChecked: number;
+  /** Findings not reported because they are recorded in the baseline (analysis.baseline). */
+  suppressedByBaseline: number;
 }
 
 export interface ProjectAnalysis {
@@ -77,6 +86,15 @@ export interface AnalyzeOptions {
   uriFor?: (absolutePath: string) => string;
   /** Reuse export parses of unchanged content between runs (PKG-007; language server). */
   parseCache?: ParseCache;
+  /**
+   * Check only these files (absolute paths); every other file only contributes its declarations,
+   * taken from the declaration cache when unchanged (`calcheck check --files`).
+   */
+  only?: string[];
+  /** Persistent declarations of the previous run (CLI). */
+  declarationCache?: DeclarationCache;
+  /** Ignore analysis.baseline (`--no-baseline`). */
+  ignoreBaseline?: boolean;
 }
 
 /**
@@ -150,9 +168,10 @@ function fileDiagnostic(file: SourceFile, d: { id: string; message: string; star
 /** Maximum number of CAL0006 diagnostics per file; the message of the last one says how many more. */
 const MAX_UNENCODABLE_REPORTS = 20;
 
-/** WS-007 (UTF-8 suspicion on disk bytes) and WS-010 (unsavable characters in editor buffers). */
-function encodingDiagnostics(file: SourceFile, rawBytes: Buffer | undefined): CalDiagnostic[] {
+/** WS-007 (UTF-8 files on disk) and WS-010 (unsavable characters in editor buffers). */
+function encodingDiagnostics(file: SourceFile, rawBytes: Buffer | undefined, configured: ConfigEncoding): CalDiagnostic[] {
   const out: CalDiagnostic[] = [];
+  const cp = configured.toUpperCase();
   if (rawBytes) {
     const s = detectUtf8Suspicion(rawBytes);
     if (s) {
@@ -160,7 +179,7 @@ function encodingDiagnostics(file: SourceFile, rawBytes: Buffer | undefined): Ca
         id: 'CAL0008',
         severity: 'warning',
         category: 'core',
-        message: `File contains ${s.sequences} byte sequence(s) that look like UTF-8, but is decoded as CP850. If the file was saved as UTF-8, umlauts appear garbled; re-export it from C/SIDE or convert it explicitly. The file was not changed.`,
+        message: `File is stored as UTF-8 (${s.sequences} multi-byte sequence(s)), not as ${cp}. It is analysed as UTF-8, but the Classic client imports text files as ${cp}: umlauts would be garbled. Convert the file to ${cp} before importing it. The file was not changed.`,
         start: s.offset,
         end: Math.min(s.offset + 1, file.text.length),
       });
@@ -168,8 +187,8 @@ function encodingDiagnostics(file: SourceFile, rawBytes: Buffer | undefined): Ca
       out.push(d);
     }
   }
-  if (file.overlay && file.encoding === 'cp850') {
-    const bad = findUnencodable(file.text);
+  if (file.overlay) {
+    const bad = findUnencodable(file.text, configured);
     bad.slice(0, MAX_UNENCODABLE_REPORTS).forEach((u, i) => {
       const more = i === MAX_UNENCODABLE_REPORTS - 1 && bad.length > MAX_UNENCODABLE_REPORTS ? ` (${bad.length - MAX_UNENCODABLE_REPORTS} more in this file)` : '';
       out.push(
@@ -177,7 +196,7 @@ function encodingDiagnostics(file: SourceFile, rawBytes: Buffer | undefined): Ca
           id: 'CAL0006',
           severity: 'warning',
           category: 'core',
-          message: `'${u.char}' (U+${u.codePoint.toString(16).toUpperCase().padStart(4, '0')}) cannot be saved as CP850 and would be lost on save${more}.`,
+          message: `'${u.char}' (U+${u.codePoint.toString(16).toUpperCase().padStart(4, '0')}) cannot be saved as ${cp} (sources.encoding) and would be lost on save${more}.`,
           start: u.offset,
           end: u.offset + u.char.length,
         }),
@@ -239,7 +258,8 @@ function typeGate(t: TypeRef, profile: TargetProfile): string | undefined {
   if (name === 'QUERY' && g < 2013) return not('Query variables', 'NAV 2013 or later');
   if (name === 'FILTERPAGEBUILDER' && g < 2013) return not('FilterPageBuilder', 'NAV 2013 or later');
   if (name === 'NOTIFICATION' && g < 2017) return not('Notification', 'NAV 2017 or later');
-  if (name === 'DOTNET' && (profile.id === 'NAV2009' || profile.id === 'NAV2009SP1')) return not('DotNet variables', 'NAV 2009 R2 or later');
+  if (name === 'DOTNET' && (g < 2009 || profile.id === 'NAV2009' || profile.id === 'NAV2009SP1')) return not('DotNet variables', 'NAV 2009 R2 or later');
+  if (name === 'PAGE' && g < 2009) return not('Page variables', 'NAV 2009 or later');
   if ((name === 'FORM' || name === 'DATAPORT') && g >= 2013) {
     return `${name === 'FORM' ? 'Form' : 'Dataport'} variables were removed in NAV 2013; not available in ${profile.displayName}.`;
   }
@@ -320,6 +340,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
 
   opts.onProgress?.({ phase: 'discover', done: 0, total: 0 });
   const discovered = discoverSources(root, config);
+  const onlyKeys = opts.only ? new Set(opts.only.map((f) => pathKey(f))) : undefined;
   const total = discovered.files.length;
   const files: FileAnalysis[] = [];
 
@@ -331,12 +352,13 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
       await yieldToEventLoop();
     }
     const d = discovered.files[i];
+    const checked = !onlyKeys || onlyKeys.has(pathKey(d.absolutePath));
     const overlay = opts.overlays?.get(pathKey(d.absolutePath));
     let file: SourceFile;
     let rawBytes: Buffer | undefined;
     try {
       if (overlay) {
-        file = sourceFileFromText(overlay.text, { uri: overlay.uri, path: d.absolutePath, relativePath: d.relativePath });
+        file = sourceFileFromText(overlay.text, { uri: overlay.uri, path: d.absolutePath, relativePath: d.relativePath, encoding: config.sources.encoding });
       } else {
         const size = statSync(d.absolutePath).size;
         if (size > MAX_FILE_BYTES) throw new Error(`File is larger than ${MAX_FILE_BYTES} bytes.`);
@@ -350,26 +372,50 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
         objects: [],
         diagnostics: [fileDiagnostic(empty, { id: 'CAL0005', message: `File could not be read: ${(e as Error).message}`, start: 0, end: 0, severity: 'error', category: 'core' })],
         extractionGap: true,
+        checked,
       });
       continue;
     }
+    if (!checked && !overlay && opts.declarationCache) {
+      const hit = opts.declarationCache.get(d.relativePath, file.hash, file.uri);
+      if (hit) {
+        files.push({ file, objects: [], cachedObjects: hit.objects, diagnostics: [], extractionGap: hit.extractionGap, checked } as FileAnalysis & { cachedObjects: ObjectSymbol[] });
+        continue;
+      }
+    }
     const parse = opts.parseCache ? opts.parseCache.parse(`${PLATFORM_MODEL_VERSION}:${overlay ? 'utf16' : config.sources.encoding}:${file.hash}`, file.text) : parseExport(file.text);
     const diagnostics = parse.diagnostics.map((pd) => fileDiagnostic(file, pd));
-    diagnostics.push(...encodingDiagnostics(file, rawBytes));
+    diagnostics.push(...encodingDiagnostics(file, rawBytes, config.sources.encoding));
     const structuralErrors = parse.diagnostics.some((pd) => pd.severity === 'error');
     const multi = parse.objects.length > 1;
-    files.push({ file, parse, objects: [], diagnostics, extractionGap: structuralErrors || multi });
+    files.push({ file, parse, objects: [], diagnostics, extractionGap: structuralErrors || multi, checked });
   }
   opts.onProgress?.({ phase: 'parse', done: total, total });
 
   // declarations (PKG-005: all declarations before any binding)
   const index = new ProjectIndex();
+  index.external = new ExternalObjects(config.platform.objects);
+  index.extraFunctions = new Set(config.platform.functions.map((f) => f.toUpperCase()));
   for (const fa of files) {
-    if (!fa.parse || fa.parse.objects.length !== 1) continue;
+    const cached = (fa as FileAnalysis & { cachedObjects?: ObjectSymbol[] }).cachedObjects;
+    if (cached) {
+      delete (fa as FileAnalysis & { cachedObjects?: ObjectSymbol[] }).cachedObjects;
+      for (const sym of cached) {
+        fa.objects.push(sym);
+        index.add(sym);
+      }
+      opts.declarationCache?.set(fa.file.relativePath, { sha256: fa.file.hash, objects: cached, extractionGap: fa.extractionGap, parseErrors: false });
+      continue;
+    }
+    if (!fa.parse || fa.parse.objects.length !== 1) {
+      if (fa.parse && !fa.file.overlay) opts.declarationCache?.set(fa.file.relativePath, { sha256: fa.file.hash, objects: [], extractionGap: fa.extractionGap, parseErrors: true });
+      continue;
+    }
     const node = fa.parse.objects[0];
     const sym = extractObjectSymbol(fa.file, node, fa.extractionGap);
     fa.objects.push(sym);
     index.add(sym);
+    if (!fa.file.overlay) opts.declarationCache?.set(fa.file.relativePath, { sha256: fa.file.hash, objects: [sym], extractionGap: fa.extractionGap, parseErrors: false });
   }
   opts.onProgress?.({ phase: 'index', done: index.size, total });
 
@@ -378,6 +424,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     for (const o of dups) {
       const fa = files.find((f) => f.file.uri === o.uri)!;
       fa.extractionGap = true;
+      if (!fa.checked) continue;
       fa.diagnostics.push({
         id: 'CAL0004',
         category: 'core',
@@ -397,8 +444,8 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   const profile = loaded.profileConfirmed && loaded.config.target.version ? findProfile(loaded.config.target.version) : undefined;
   if (profile) {
     for (const fa of files) {
-      if (fa.objects.length !== 1) continue;
-      fa.diagnostics.push(...profileDiagnostics(fa.file, fa.parse!.objects[0], profile));
+      if (fa.objects.length !== 1 || !fa.checked || !fa.parse) continue;
+      fa.diagnostics.push(...profileDiagnostics(fa.file, fa.parse.objects[0], profile));
     }
   }
 
@@ -406,7 +453,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   let bound = 0;
   for (const fa of files) {
     checkCancelled(opts.signal);
-    if (fa.objects.length !== 1) continue;
+    if (fa.objects.length !== 1 || !fa.checked || !fa.parse) continue;
     const sym = fa.objects[0];
     if (index.get(sym.type, sym.id) !== sym) continue; // duplicate: not bound
     if (bound % 50 === 0) {
@@ -440,7 +487,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   const coverage: Coverage = {
     status: 'complete-for-supported-scope',
     filesDiscovered: total,
-    filesParsed: files.filter((f) => f.parse && f.parse.objects.length === 1 && !f.extractionGap).length,
+    filesParsed: files.filter((f) => f.objects.length === 1 && !f.extractionGap).length,
     objectsIndexed: index.size,
     extractionGaps: files.filter((f) => f.extractionGap).length,
     unsupportedConstructs: 0,
@@ -448,8 +495,11 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     unresolvedStaticReferences: 0,
     unresolvedNames: 0,
     profileConfirmed: loaded.profileConfirmed,
+    filesChecked: files.filter((f) => f.checked).length,
+    suppressedByBaseline: 0,
   };
   for (const fa of files) {
+    if (!fa.checked) continue;
     if (fa.parse) coverage.unsupportedConstructs += fa.parse.structuralOnlySections + fa.parse.payloadSections + fa.parse.unanalysedProperties - (fa.bind?.coverage.boundProperties ?? 0);
     if (!fa.bind) continue;
     coverage.unsupportedConstructs += fa.bind.coverage.unsupportedConstructs;
@@ -479,7 +529,18 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     }),
   ).slice(0, 32);
 
-  const diagnostics = sortDiagnostics([...configDiagnostics(root, loaded, uriFor), ...rulesetDiagnostics(loaded, uriFor), ...files.flatMap((f) => f.diagnostics)]);
+  for (const fa of files) if (!fa.checked) fa.diagnostics = [];
+  let diagnostics = sortDiagnostics([...configDiagnostics(root, loaded, uriFor), ...rulesetDiagnostics(loaded, uriFor), ...files.flatMap((f) => f.diagnostics)]);
+  if (config.analysis.baseline && !opts.ignoreBaseline) {
+    const baseline = loadBaseline(root, config.analysis.baseline);
+    const applied = applyBaseline(diagnostics, baseline.entries);
+    diagnostics = applied.diagnostics;
+    coverage.suppressedByBaseline = applied.suppressed;
+    if (applied.suppressed) {
+      const kept = new Set(diagnostics);
+      for (const fa of files) fa.diagnostics = fa.diagnostics.filter((d) => kept.has(d));
+    }
+  }
   opts.parseCache?.prune();
   return { root, loaded, files, index, diagnostics, coverage, snapshotId, targetProfile, rules };
 }

@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { LanguageClient, LanguageClientOptions, ServerOptions, TransportKind } from 'vscode-languageclient/node';
 import {
   CONFIG_FILE,
@@ -94,22 +94,32 @@ function configuredEncoding(uri: vscode.Uri): string | undefined {
   return vscode.workspace.getConfiguration('files', uri).get<string>('encoding');
 }
 
-/** Warn once per folder when C/AL files would be opened with an encoding other than CP850. */
+/** Code page of the C/AL project that contains the file (sources.encoding), default cp850. */
+function projectEncoding(uri: vscode.Uri): 'cp850' | 'cp1252' {
+  const root = projectRoots().find((r) => {
+    const rel = path.relative(r, uri.fsPath);
+    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+  });
+  return root ? loadConfig(root).config.sources.encoding : 'cp850';
+}
+
+/** Warn once per folder when C/AL files would be opened with another encoding than the project's. */
 async function checkOpenEncoding(doc: vscode.TextDocument): Promise<void> {
   if (doc.languageId !== 'cal' || doc.uri.scheme !== 'file') return;
   const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
   if (!folder || encodingWarned.has(folder.uri.toString())) return;
   const enc = configuredEncoding(doc.uri);
-  if (enc === 'cp850') return;
+  const want = projectEncoding(doc.uri);
+  if (enc === want) return;
   encodingWarned.add(folder.uri.toString());
-  const fix = t('Use CP850 for this folder');
+  const fix = t('Use {0} for this folder', want.toUpperCase());
   const choice = await vscode.window.showWarningMessage(
-    t('C/AL exports are CP850, but this folder opens files as "{0}". Umlauts may be shown and saved incorrectly.', enc ?? 'utf8'),
+    t('This C/AL project uses {0}, but this folder opens files as "{1}". Umlauts may be shown and saved incorrectly.', want.toUpperCase(), enc ?? 'utf8'),
     fix,
   );
   if (choice === fix) {
-    await vscode.workspace.getConfiguration('files', folder.uri).update('encoding', 'cp850', vscode.ConfigurationTarget.WorkspaceFolder);
-    void vscode.window.showInformationMessage(t('CP850 set for {0}. Close and reopen open export files to reload them.', folder.name));
+    await vscode.workspace.getConfiguration('files', folder.uri).update('encoding', want, vscode.ConfigurationTarget.WorkspaceFolder);
+    void vscode.window.showInformationMessage(t('{0} set for {1}. Close and reopen open export files to reload them.', want.toUpperCase(), folder.name));
   }
 }
 
@@ -119,13 +129,14 @@ async function checkOpenEncoding(doc: vscode.TextDocument): Promise<void> {
  */
 function warnOnSave(e: vscode.TextDocumentWillSaveEvent): void {
   const doc = e.document;
-  if (doc.languageId !== 'cal' || configuredEncoding(doc.uri) !== 'cp850') return;
-  const bad = findUnencodable(doc.getText());
+  const want = doc.languageId === 'cal' ? projectEncoding(doc.uri) : undefined;
+  if (!want || configuredEncoding(doc.uri) !== want) return;
+  const bad = findUnencodable(doc.getText(), want);
   if (bad.length === 0) return;
   const chars = [...new Set(bad.map((b) => b.char))].slice(0, 5).join(' ');
   const show = t('Show first occurrence');
   void vscode.window
-    .showWarningMessage(t('{0} character(s) in {1} cannot be stored as CP850 and are replaced when saving: {2}', bad.length, path.basename(doc.uri.fsPath), chars), show)
+    .showWarningMessage(t('{0} character(s) in {1} cannot be stored as {2} and are replaced when saving: {3}', bad.length, path.basename(doc.uri.fsPath), want.toUpperCase(), chars), show)
     .then(async (choice) => {
       if (choice !== show) return;
       const editor = await vscode.window.showTextDocument(doc);
@@ -157,20 +168,17 @@ async function setupProject(): Promise<void> {
     { placeHolder: t('Which NAV version produced these exports? (required for a complete build)'), ignoreFocusOut: true },
   );
   if (!profile) return;
-  const encodingOk = await vscode.window.showQuickPick(
+  const encodingPick = await vscode.window.showQuickPick(
     [
-      { label: 'CP850', description: t('DOS Latin 1 — default of C/SIDE text exports'), value: true },
-      { label: t('Other encoding'), description: t('Not supported in this preview'), value: false },
+      { label: 'CP850', description: t('DOS Latin 1 (OEM) — default of C/SIDE text exports'), value: 'cp850' as const },
+      { label: 'CP1252', description: t('Windows Latin 1 (ANSI) — exports converted by other tools'), value: 'cp1252' as const },
     ],
     { placeHolder: t('Encoding of the export files'), ignoreFocusOut: true },
   );
-  if (!encodingOk) return;
-  if (!encodingOk.value) {
-    void vscode.window.showWarningMessage(t('Only CP850 exports are supported in this preview. Setup cancelled; no files were changed.'));
-    return;
-  }
+  if (!encodingPick) return;
 
   const { config, folders } = proposeConfig(root, profile.id);
+  config.sources.encoding = encodingPick.value;
   const configText = JSON.stringify(config, null, 2) + '\n';
 
   // settings: add only keys that are not set yet; never rewrite an unparsable settings file
@@ -185,7 +193,7 @@ async function setupProject(): Promise<void> {
     }
   }
   const settingsAdditions: Record<string, unknown> = {};
-  if (settings['files.encoding'] === undefined) settingsAdditions['files.encoding'] = 'cp850';
+  if (settings['files.encoding'] === undefined) settingsAdditions['files.encoding'] = encodingPick.value;
   if (settings['files.autoGuessEncoding'] === undefined) settingsAdditions['files.autoGuessEncoding'] = false;
 
   const preview = [
@@ -216,7 +224,7 @@ async function setupProject(): Promise<void> {
   await startClient();
   refreshUi();
   const build = t('Create symbol packages');
-  const next = await vscode.window.showInformationMessage(t('C/AL project set up. Close and reopen already open export files so they use CP850.'), build);
+  const next = await vscode.window.showInformationMessage(t('C/AL project set up. Close and reopen already open export files so they use the configured encoding.'), build);
   if (next === build) await vscode.commands.executeCommand('calWorkbench.createSymbolPackages');
 }
 
@@ -294,7 +302,7 @@ async function createPackages(rebuild: boolean): Promise<void> {
     );
     const choice = await (errors > 0 ? vscode.window.showWarningMessage(msg, problems) : vscode.window.showInformationMessage(msg, problems));
     if (choice === problems) await vscode.commands.executeCommand('workbench.actions.view.problems');
-    await client?.sendRequest('calWorkbench/reanalyze');
+    await client?.sendRequest('calWorkbench/reanalyze', { wait: false });
   } catch (e) {
     if ((e as Error).name === 'AnalysisCancelledError' || (e as Error).message === 'cancelled') {
       void vscode.window.showInformationMessage(t('Symbol package creation cancelled. The previous packages remain in effect.'));
@@ -416,7 +424,7 @@ async function configureRule(ruleId?: string): Promise<void> {
   rs.rules = rules;
   writeJson(file, rs);
   output.info(`[rules] ${rule.id} → ${action.label} (${path.relative(root, file)})`);
-  await client?.sendRequest('calWorkbench/reanalyze');
+  await client?.sendRequest('calWorkbench/reanalyze', { wait: false });
   const open = t('Open ruleset');
   if ((await vscode.window.showInformationMessage(t('{0} set to {1} in {2}.', rule.id, action.label, path.relative(root, file)), open)) === open) {
     await vscode.window.showTextDocument(vscode.Uri.file(file));
@@ -443,7 +451,7 @@ async function configureAnalyzers(): Promise<void> {
   cfg.analysis = { ...analysis, preset: preset.label, enabled: selected.length > 0, analyzers: selected.map((s) => s.label) };
   writeJson(path.join(root, CONFIG_FILE), cfg);
   output.info(`[rules] preset ${preset.label}, analyzers ${selected.map((s) => s.label).join(', ') || '(none)'}`);
-  await client?.sendRequest('calWorkbench/reanalyze');
+  await client?.sendRequest('calWorkbench/reanalyze', { wait: false });
 }
 
 async function openRuleset(): Promise<void> {
@@ -478,6 +486,12 @@ function calcheckTask(def: CalcheckTaskDefinition, folder: vscode.WorkspaceFolde
     const close = new vscode.EventEmitter<number>();
     const controller = new AbortController();
     const out = (line: string) => write.fire(line.replace(/\n/g, '\r\n') + '\r\n');
+    // CustomExecution tasks have no process: onDidEndTaskProcess never fires for them, so the exit
+    // code is handed to runProjectTask through this map (fixes "A C/AL run is already active").
+    const finish = (code: number) => {
+      taskExitCodes.set(folder.uri.fsPath, code);
+      close.fire(code);
+    };
     const pty: vscode.Pseudoterminal = {
       onDidWrite: write.event,
       onDidClose: close.event,
@@ -489,7 +503,7 @@ function calcheckTask(def: CalcheckTaskDefinition, folder: vscode.WorkspaceFolde
             const problems = [...loaded.problems.map((p) => `${CONFIG_FILE}: error CAL0007: ${p.message}`), ...(loaded.ruleset?.problems ?? []).map((p) => `${loaded.ruleset!.relativePath}: error CAL0007: ${p.message}`)];
             if (problems.length) {
               problems.forEach(out);
-              close.fire(2);
+              finish(2);
               return;
             }
             const gate = { warningsAsErrors: def.warningsAsErrors, strictCoverage: def.strictCoverage };
@@ -513,10 +527,10 @@ function calcheckTask(def: CalcheckTaskDefinition, folder: vscode.WorkspaceFolde
             out('');
             out(`${result.status === 'passed' ? 'PASSED' : 'FAILED'} (local static analysis) — ${result.summary.errors} error(s), ${result.summary.warnings} warning(s) · coverage ${result.coverage.status}`);
             if (result.artifacts.reportPath) out(`Report: ${result.artifacts.reportPath}`);
-            close.fire(exitCode);
+            finish(exitCode);
           } catch (e) {
             out(controller.signal.aborted ? 'calcheck: cancelled.' : `calcheck: ${(e as Error).message}`);
-            close.fire(controller.signal.aborted ? 4 : 2);
+            finish(controller.signal.aborted ? 4 : 2);
           }
         })();
       },
@@ -551,6 +565,8 @@ function registerTaskProvider(): vscode.Disposable {
 // terminal, with progress and cancellation; the result is summarised once, never per keystroke.
 
 const lastRuns = new Map<string, { command: string; at: string; exitCode: number | undefined }>();
+/** Exit code of the last calcheck task per project root, set by the task itself. */
+const taskExitCodes = new Map<string, number>();
 const running = new Set<string>();
 
 async function runProjectTask(command: 'check' | 'build' | 'rebuild'): Promise<number | undefined> {
@@ -583,12 +599,13 @@ async function runProjectTask(command: 'check' | 'build' | 'rebuild'): Promise<n
     const exitCode = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: command === 'check' ? t('C/AL: Checking project') : t('C/AL: Building project'), cancellable: true },
       async (_progress, token) => {
+        taskExitCodes.delete(folder.uri.fsPath);
         const execution = await vscode.tasks.executeTask(task);
         return new Promise<number | undefined>((resolve) => {
-          const done = vscode.tasks.onDidEndTaskProcess((e) => {
+          const done = vscode.tasks.onDidEndTask((e) => {
             if (e.execution !== execution) return;
             done.dispose();
-            resolve(e.exitCode);
+            resolve(taskExitCodes.get(folder.uri.fsPath));
           });
           token.onCancellationRequested(() => execution.terminate());
         });
@@ -788,8 +805,41 @@ async function startClient(): Promise<void> {
   await client.start();
 }
 
+// ---------------------------------------------------------------------------------------------
+// calcheck in terminals (0.2): the extension ships the CLI; its bin/ folder is put on the PATH of
+// integrated terminals, so agents started there (Copilot CLI, Claude Code, ...) can run
+// `calcheck check` directly. Node.js 22.12+ must be installed for the CLI.
+
+function cliPaths(context: vscode.ExtensionContext): { bin: string; script: string } {
+  return { bin: path.join(context.extensionPath, 'bin'), script: path.join(context.extensionPath, 'dist', 'calcheck.js') };
+}
+
+function applyTerminalPath(context: vscode.ExtensionContext): void {
+  const env = context.environmentVariableCollection;
+  env.clear();
+  const { bin } = cliPaths(context);
+  if (!vscode.workspace.getConfiguration('calWorkbench').get<boolean>('cli.addToTerminalPath', true) || !existsSync(bin)) return;
+  try {
+    chmodSync(path.join(bin, 'calcheck'), 0o755); // VSIX extraction may drop the executable bit
+  } catch {
+    // Windows or read-only install: the .cmd wrapper is used there
+  }
+  env.description = t('Makes the calcheck command of C/AL Workbench available in this terminal.');
+  env.prepend('PATH', bin + path.delimiter);
+}
+
+async function copyCliCommand(context: vscode.ExtensionContext): Promise<void> {
+  const { script } = cliPaths(context);
+  const command = `node "${script}"`;
+  await vscode.env.clipboard.writeText(command);
+  void vscode.window.showInformationMessage(
+    t('Copied: {0}. In VS Code terminals "calcheck" works directly; outside VS Code use this command line (Node.js 22.12+ required).', command),
+  );
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   output = vscode.window.createOutputChannel('C/AL', { log: true });
+  applyTerminalPath(context);
   statusItem = vscode.window.createStatusBarItem('calWorkbench.status', vscode.StatusBarAlignment.Left, 10);
   statusItem.name = 'C/AL Workbench';
   statusItem.command = 'calWorkbench.openOverview';
@@ -813,6 +863,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('calWorkbench.rebuildProject', () => runProjectTask('rebuild')),
     vscode.commands.registerCommand('calWorkbench.openBuildReport', () => openBuildReport()),
     vscode.commands.registerCommand('calWorkbench.configureDefaultBuildTask', configureDefaultBuildTask),
+    vscode.commands.registerCommand('calWorkbench.copyCliCommand', () => copyCliCommand(context)),
     statusItem,
     registerTaskProvider(),
     vscode.workspace.onDidOpenTextDocument((d) => void maybeAssignLanguage(d)),
@@ -827,6 +878,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('calWorkbench')) refreshUi();
+      if (e.affectsConfiguration('calWorkbench.cli.addToTerminalPath')) applyTerminalPath(context);
     }),
   );
   updateStatusBar();

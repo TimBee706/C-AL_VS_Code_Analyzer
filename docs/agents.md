@@ -1,71 +1,111 @@
-# Using calcheck from AI agents (Copilot CLI, Claude Code)
+# C/AL Workbench for AI agents (GitHub Copilot CLI, Claude Code, …)
 
-Status: recipes documented and the CLI behaviour they rely on is covered by tests
-(`packages/cli/test/*.test.ts`); **not yet replayed end-to-end inside Copilot CLI or Claude Code** (CLI-010, DoD).
-There are no built-in agent commands: agents call the same `calcheck` CLI as people and CI.
+C/AL Workbench lets an agent develop C/AL in VS Code (or any folder of text exports) and get
+compiler-like feedback **before** the objects are imported into the Classic client. The agent uses
+the command line tool `calcheck` as its gate: edit → `calcheck check` → fix → repeat until exit 0.
 
-The CLI needs no VS Code, no NAV installation and no network. It reads only files on disk — never
-unsaved editor buffers — and never modifies C/AL sources.
+> calcheck is a static analyser, not the C/SIDE compiler. A passed check means "no errors found",
+> not "compiles for sure". The final import and compile in C/SIDE stays mandatory. Wrong findings:
+> <https://github.com/TimBee706/C-AL_VS_Code_Analyzer/issues>.
 
-## Commands an agent needs
+## Which tool is for whom
 
-| Command | Purpose | Writes |
+| Tool | Used by | How |
 |---|---|---|
-| `calcheck doctor --format json` | environment/config/encoding/package health | nothing |
-| `calcheck init --target NAV2018 --dry-run --format json` | propose `calconfig.json` for a fresh export folder | nothing (`--dry-run`) |
-| `calcheck check --format json` | analyse; the main loop command | nothing |
-| `calcheck build --format json` | check + symbol packages + `.calbuild/report.json` | tool-owned folders only |
-| `calcheck rules --format json` | rule catalogue with effective actions | nothing |
-| `calcheck watch --format json` | NDJSON events per re-check (long-running; for humans/CI dashboards, rarely for agents) | nothing |
+| **`calcheck` CLI** | Agents (Copilot CLI, Claude Code, Codex, …), CI, scripts | Shell command; text or JSON output; exit code is the gate. **This is the agent interface.** |
+| VS Code extension | People in VS Code | Live diagnostics while typing, hover, go to definition, references, completion, commands in the F1 palette (`C/AL: …`), tasks `calcheck: check/build`. Agents cannot click these. |
+| Language server (`server.js --stdio`) | Editors and advanced agent setups that speak LSP | Same analysis as the extension: diagnostics, definition, hover, references, document symbols, `calWorkbench/reanalyze`, `calWorkbench/status`. Optional for agents. |
 
-(`node packages/cli/dist/main.js` in a source checkout; `calcheck` once installed.)
+Commands from the F1 palette and VS Code tasks are **not** available to agents. Everything an agent
+needs is in `calcheck`.
 
-## Safe loop
+## Make `calcheck` available
 
-1. Run `calcheck check --project <root> --format json`. Parse **stdout as one JSON document**; logs go to stderr.
-2. Exit code `2` (configuration/I/O/tool), `3` (blocked policy action) or `4` (cancelled/timeout) →
-   infrastructure problem. **Do not edit C/AL sources** to fix it. Read `configProblems[]`, fix
-   `calconfig.json` / `cal.ruleset.json`, paths or locks, or ask the user. `calcheck doctor` explains most cases.
-3. Exit code `1` → read `diagnostics[]` with `severity: "error"` (or warnings, if `--warnings-as-errors`
-   was used): `file`, `range` (zero-based, UTF-16, end exclusive), `id`, `message`, `helpUri`.
-   Edit only the referenced ranges.
-4. Keep the files' encoding (CP850) and CRLF line endings; never re-save exports as UTF-8. If a tool
-   cannot write CP850, stop and tell the user instead of converting the file.
-5. Re-run step 1 until exit `0`. Warnings alone give exit `0`.
-6. `coverage.status: "partial"` is normal in this preview and not a defect: diagnostics with
-   `category: "coverage"` (CAL9xxx) are analysis boundaries. Do not "fix" code to make them go away.
-   Only `--strict-coverage` turns partial coverage into a failing gate.
-7. Never change `cal.ruleset.json`, `analysis.preset` or `build.warningsAsErrors` to make a check pass
-   unless the user asked for it. Core rules cannot be lowered anyway (ANA-008).
+* Agent runs in a VS Code integrated terminal: `calcheck` is already on the `PATH` once the extension
+  is installed (open a new terminal). Check with `calcheck --version`.
+* Agent runs elsewhere: `npm install -g calcheck-<version>.tgz` from the release, or call
+  `node <path>/calcheck.js` (F1 → **C/AL: Copy calcheck command line** copies the exact command).
+* Node.js 22.12 or later is required.
 
-Use `--timeout <seconds>` in unattended runs; a timeout is exit `4` with `status: "cancelled"`,
-`reason: "timeout"` and never a success.
+## The loop
 
-## Claude Code
-
-Add to the repository's `CLAUDE.md` (adapt the path):
-
-```markdown
-## C/AL checks
-- After changing files under Objects/, run `node packages/cli/dist/main.js check --project . --format json`.
-- Exit 1: fix the reported diagnostics (zero-based ranges). Exit 2/3/4: configuration or tool problem —
-  do not change C/AL code for it; run `calcheck doctor` and report.
-- C/AL exports are CP850 with CRLF. Never convert them to UTF-8.
-- coverage "partial" and CAL9xxx infos are analysis limits, not bugs.
+```bash
+calcheck check --format json                       # whole project
+calcheck check --files Codeunit/COD50010.txt --format json   # only the changed files (fast)
 ```
 
-## GitHub Copilot CLI
+1. Parse **stdout as one JSON document** (logs and progress go to stderr).
+2. Exit `0`: done. Warnings alone do not fail the gate.
+3. Exit `1`: fix the `diagnostics[]` with `severity: "error"` — `file`, `range` (zero-based line and
+   character, end exclusive), `id`, `message`, `helpUri`. Change only the code they point to.
+4. Exit `2` / `3` / `4`: configuration, policy or timeout problem. **Do not edit C/AL code for it.**
+   Read `configProblems[]` or run `calcheck doctor --format json`, fix `calconfig.json`, or ask the user.
+5. Re-run until exit `0`. Use `--timeout 600` for unattended runs.
 
-Add the same rules to `.github/copilot-instructions.md`, and allow the CLI command for the session,
-for example `copilot --allow-tool 'shell(node packages/cli/dist/main.js:*)'`. Copilot then runs the
-safe loop above; there is no Copilot-specific integration.
+Text output (`calcheck check`) gives one line per finding, `file(line,column): severity ID: message`
+(one-based), which is also convenient for agents that prefer plain text.
+
+### Fast feedback on large projects
+
+A full check of a 5000-object export takes tens of seconds. Run one full `calcheck check` at the
+start of a session; afterwards `calcheck check --files <changed files>` checks only those files and
+resolves references from the declaration cache. Before handing over, run a full check once more.
+
+### Rules for editing exports
+
+* Keep the code page (`sources.encoding`, normally CP850) and CRLF line endings. Never re-save an
+  export as UTF-8; calcheck reports UTF-8 files with `CAL0008` because C/SIDE would garble umlauts.
+* Do not change `cal.ruleset.json`, `analysis.baseline`, `analysis.preset` or `build.*` to make a
+  check pass unless the user asks for it.
+* `coverage.status: "partial"` and `CAL9xxx` infos are analysis limits, not code defects. Do not
+  rewrite code to make them disappear.
+* `CAL0102` (warning) means "object not in the analysed files". It is not a reason to create the
+  object; ask the user or declare it under `platform.objects` if the user confirms it exists.
+
+## Instructions to paste
+
+`AGENTS.md`, `CLAUDE.md` or `.github/copilot-instructions.md` of the C/AL repository:
+
+```markdown
+## C/AL checks (C/AL Workbench)
+- The C/AL objects are C/SIDE text exports (code page CP850, CRLF). Never convert them to UTF-8.
+- After every change run `calcheck check --files <changed files> --format json`;
+  before finishing run `calcheck check --format json` for the whole project.
+- Exit 1: fix the reported errors (ranges are zero-based). Exit 2/3/4: configuration or tool
+  problem — do not change C/AL code for it; run `calcheck doctor` and report to the user.
+- Warnings (CAL0102 objects outside the export, CAL0008 encoding) and CAL9xxx infos do not block.
+- calcheck is not the C/SIDE compiler: say "calcheck found no errors", never "it compiles".
+```
+
+### GitHub Copilot CLI
+
+Allow the command for the session, e.g. `copilot --allow-tool 'shell(calcheck:*)'`, and add the
+instructions above to `.github/copilot-instructions.md`. A reviewer agent can run the same command
+and fail its review on exit `1`.
+
+### Claude Code
+
+Add the instructions to `CLAUDE.md`. To run checks without prompts, allow `Bash(calcheck:*)` in
+`.claude/settings.json`.
+
+## Language server for agents (optional)
+
+`node <extension>/dist/server.js --stdio` speaks LSP. Useful requests besides the standard ones:
+
+| Request | Parameters | Result |
+|---|---|---|
+| `calWorkbench/reanalyze` | none or `{ "wait": true }` | Waits for the analysis; returns per project `{ root, snapshotId, coverage }`. |
+| `calWorkbench/reanalyze` | `{ "wait": false }` | Returns at once with `{ status: "started", projects }`; the end is announced by the notification `calWorkbench/analysisFinished` `{ root, snapshotId, durationMs, coverage, summary }`. |
+| `calWorkbench/status` | none | `{ toolVersion, projects: [{ root, running, snapshotId, coverage, summary }] }` |
+
+Diagnostics are published under the URI spelling the client used when it opened the document, so a
+file is never reported twice. For a gate, prefer the CLI: its result is one consistent snapshot.
 
 ## CI
 
 ```yaml
-- run: node packages/cli/dist/main.js build --project . --format json --timeout 600 > calcheck.json
+- run: calcheck check --format json --timeout 900 > calcheck.json
 ```
 
-The job fails on exit `1` (findings) and `2`–`4` (infrastructure); `calcheck.json` is the result
-document (§7.4). Symbol packages contain source names and signatures: keep `.calpackages/` and
-`.calbuild/` out of artifacts that are published.
+The job fails on exit `1` (findings) and `2`–`4` (infrastructure). Symbol packages and the cache
+contain source names and signatures: keep `.calpackages/` and `.calbuild/` out of published artifacts.

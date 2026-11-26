@@ -1,15 +1,73 @@
 # C/AL Workbench (Preview)
 
-Datenbanklose Entwicklungsumgebung für C/AL-Textexporte (Dynamics NAV, RTC-Generation) in VS Code,
-mit eigenständigem CLI `calcheck` für Terminal, CI und KI-Agenten.
+**C/AL-Fehler in VS Code finden, bevor die Objekte in die Classic-Datenbank importiert werden.**
 
-> **Produktgrenze:** C/AL Workbench analysiert Textexporte statisch. Es erzeugt keine ausführbaren
-> NAV-Objekte, benötigt keine NAV-Datenbank und ersetzt nicht die abschließende Prüfung durch den
-> Microsoft-Compiler. Status: **Preview** – siehe [Kompatibilitätsmatrix](docs/compatibility/matrix.md).
+C/AL Workbench ist eine Analyse- und Entwicklungsumgebung für C/AL-Textexporte (Navision 4.0 bis
+Dynamics NAV 2018). Der Hauptzweck: **agentengestützte C/AL-Entwicklung in VS Code**. Du oder ein
+KI-Agent (GitHub Copilot CLI, Claude Code, …) bearbeitet die exportierten `.txt`-Objekte, und
+C/AL Workbench meldet Syntaxfehler, unbekannte Felder und Prozeduren, falsche Argumentanzahl,
+fehlerhafte `TableRelation`s und mehr – statt dass diese Fehler erst beim Import und Kompilieren in
+C/SIDE auffallen. Es wird weder eine NAV-Datenbank noch eine NAV-Installation benötigt.
 
-## Schnellstart (Deutsch)
+> **Kein vollständiger Compiler.** C/AL Workbench findet viele Kompilierfehler früh, aber nicht alle,
+> und kann in seltenen Fällen Code bemängeln, der sich kompilieren lässt. Der Import und das
+> Kompilieren in C/SIDE bleiben Pflicht. Falsche oder fehlende Meldungen bitte als
+> [GitHub-Issue](https://github.com/TimBee706/C-AL_VS_Code_Analyzer/issues) melden – am besten mit
+> einem kurzen, anonymisierten Codeausschnitt.
 
-Voraussetzung: Node.js 22 LTS oder neuer.
+## Die Werkzeuge – und wer sie benutzt
+
+| Werkzeug | Für wen | Wie |
+|---|---|---|
+| **`calcheck` (CLI)** | **KI-Agenten** (Copilot CLI, Claude Code, …), Skripte, CI – und du im Terminal | `calcheck check` / `build` / `rules` / `baseline`; Ausgabe im Problem-Matcher-Format oder als JSON; Exitcode `1` bei Fehlern. **Das ist die Schnittstelle für Agenten.** |
+| **VS Code-Extension** | **Du** im Editor | Live-Diagnosen beim Tippen, Hover, Gehe zu Definition, Referenzen, Gliederung, Vervollständigung, F1-Befehle `C/AL: …`, Tasks `calcheck: check/build`. Agenten können diese Befehle nicht bedienen. |
+| Language Server | Editoren, fortgeschrittene Agenten-Setups | Dieselbe Analyse per LSP (`server.js --stdio`), inkl. `calWorkbench/reanalyze` (auch asynchron) und `calWorkbench/status`. Für Agenten optional. |
+
+Die Extension bringt `calcheck` mit und stellt es in jedem integrierten VS-Code-Terminal bereit – ein
+Agent, der dort läuft, kann `calcheck` sofort aufrufen. Außerhalb von VS Code:
+`npm install -g calcheck-<version>.tgz` (Release-Artefakt). Voraussetzung: Node.js 22.12 oder neuer.
+
+## Schnellstart
+
+**In VS Code:** Exportordner öffnen → **F1 → C/AL: calconfig.json anlegen (Projekt einrichten)** →
+NAV-Version (z. B. *Navision 4.0 SP3*) und Codepage (CP850 ist der C/SIDE-Standard) wählen →
+Vorschau bestätigen. Danach erscheinen Diagnosen in *Probleme*; **C/AL: Projekt prüfen** prüft alles.
+
+**Im Terminal / für Agenten:**
+
+```bash
+cd <Exportordner>
+calcheck init --target NAV40SP3        # calconfig.json anlegen (überschreibt nie)
+calcheck check                          # ganzes Projekt prüfen
+calcheck check --files Table/TAB50000.txt Codeunit/COD50010.txt   # nur geänderte Dateien (schnell)
+calcheck check --format json            # Ergebnis als JSON für Agenten
+calcheck baseline                       # bekannte Altlasten festhalten, danach nur neue Funde
+```
+
+Ausgabe: `Datei(Zeile,Spalte): error CAL0101: Meldung` (wie der Problem-Matcher `$calcheck`).
+Exitcodes: `0` bestanden · `1` Fehler im Code · `2` Konfiguration/I/O · `3` blockierte Aktion ·
+`4` Abbruch/Timeout.
+
+Weiterlesen:
+
+* [CLI-Referenz und Konfiguration](docs/cli.md) – alle Befehle, Optionen, JSON-Format, `calconfig.json`
+* [Anleitung für Agenten](docs/agents.md) – Arbeitsschleife und Text für `AGENTS.md` / `CLAUDE.md` / `copilot-instructions.md`
+* [Core-Regeln](docs/rules/core.md) · [Cops](docs/rules/cops.md) · [Kompatibilitätsmatrix](docs/compatibility/matrix.md)
+* [Marketplace-Beschreibung der Extension](packages/vscode/README.md)
+
+## Unterstützte Versionen
+
+Navision 4.0 / 4.0 SP3, Dynamics NAV 5.0 / 5.0 SP1 (Classic) und Dynamics NAV 2009 – 2018. Die Prüfung
+berücksichtigt die Version (Objektarten, Datentypen, Events). Systemtabellen (`Object`, `Field`,
+`Session`, `Date`, `Integer`, `Windows Language`, Ids ab 2000000000 …) sind bekannt. Objekte, die
+in der Datenbank existieren, aber nicht exportiert wurden, meldet `CAL0102` als **Warnung**; sie
+lassen sich in `calconfig.json` unter `platform.objects` deklarieren oder per Ruleset/Baseline
+ausblenden.
+
+Status: **Preview**. Noch kein Profil ist gegen echte Kundenexporte als `tested` markiert – siehe
+[Releasegates](docs/release/gates.md).
+
+## Entwicklung
 
 ```bash
 npm ci
@@ -17,71 +75,16 @@ npm run build
 npm test
 ```
 
-### CLI
-
-```bash
-node packages/cli/dist/main.js init    --project <Exportordner> --target NAV2018 # calconfig.json anlegen (nie überschreiben)
-node packages/cli/dist/main.js doctor  --project <Exportordner>              # Umgebung, Konfiguration, Kodierung, Pakete
-node packages/cli/dist/main.js check   --project <Exportordner>              # prüfen, schreibt nichts
-node packages/cli/dist/main.js symbols --project <Exportordner>              # Symbolpakete nach .calpackages/
-node packages/cli/dist/main.js build   --project <Exportordner> --format json # Pakete + .calbuild/report.json
-node packages/cli/dist/main.js symbols --status --project <Exportordner>
-node packages/cli/dist/main.js rules   --project <Exportordner>              # Regeln mit wirksamer Aktion
-node packages/cli/dist/main.js watch   --project <Exportordner>              # bei jeder Änderung neu prüfen
-```
-
-In VS Code stehen dieselben Läufe als Tasks **calcheck: check**, **calcheck: build** und **calcheck: rebuild**
-(Gruppe *Build*, Problem-Matcher `$calcheck`) und als Befehle **C/AL: Projekt prüfen / bauen / vollständig neu
-bauen** zur Verfügung. **C/AL: Projektübersicht öffnen** (auch per Klick in der Statusleiste) zeigt Profil,
-Kodierung, Quellordner, Symbolstatus, Analyzer, letzten Build und Abdeckung samt Einschränkungen.
-**calcheck als Standard-Buildtask verwenden** ergänzt `tasks.json` nach Vorschau; ein vorhandener
-Standard-Buildtask bleibt Standard.
-
-Regeln: Core-Diagnosen (Syntax, Bindung, Typen) sind immer aktiv. Optionale Cops (`CALCodeCop`,
-`CALQualityCop`) steuert `analysis` in `calconfig.json` (Preset `legacy-safe`, `recommended`, `strict`)
-und ein Projekt-Ruleset `cal.ruleset.json` mit `Error`/`Warning`/`Info`/`Hidden`/`None` –
-siehe [Cops](docs/rules/cops.md). Im Editor: **C/AL: Analyzer konfigurieren**, **Regel konfigurieren**
-(auch als Schnellkorrektur an jeder Diagnose) und **Ruleset öffnen**.
-
-Im Editor: Diagnosen beim Tippen, Vervollständigung (Variablen, Felder, Methoden, Optionswerte nach
-`::`, Objekte nach `DATABASE::`), Signaturhilfe für eigene Prozeduren, semantische Hervorhebung,
-Faltung, Hover, Gehe zu Definition, Referenzen und Gliederung – alles auf dem ungespeicherten Text.
-Latenz (synthetisch gemessen): [S08-Abnahme](docs/specs/S08-language-services/acceptance.md).
-
-Exitcodes: `0` ok · `1` Quelltext-/Analysegate verletzt · `2` Konfiguration/I/O/Tool · `3` blockierte
-Policyaktion · `4` Abbruch. JSON erscheint ausschließlich auf stdout.
-
-### VS Code
-
-1. Extension aus `packages/vscode` starten (F5 im Extension-Development-Host oder `npm run package -w cal-workbench-vscode`).
-2. Exportordner öffnen, **F1 → C/AL: Projekt einrichten** (NAV-Version wählen, Vorschau bestätigen).
-3. **F1 → C/AL: Symbolpakete erstellen** – Fortschritt, Abbruch und Abschlussmeldung mit echten Zählwerten.
-4. Exportdateien zeigen Hervorhebung, Live-Diagnosen in *Probleme*, Hover, *Gehe zu Definition*, *Alle Referenzen suchen* und Gliederung – in allen Objektarten. Typprüfungen (Argumentanzahl, `VAR`, Literale, Option-Mitglieder, Arrays) und Versionsgates je Zielprofil laufen live und in `calcheck`.
-
-Konfiguration: `calconfig.json` im Projektstamm ([Schema](packages/vscode/schemas/calconfig.schema.json)).
-Generierte Ordner `.calpackages/` und `.calbuild/` enthalten Quellnamen und Signaturen: als vertrauliche
-Projektartefakte behandeln und nicht versionieren.
-
-## Release, Lizenz und Deinstallation
-
-- Status: **0.1.0 Preview** – keine 1.0-Freigabe, offene Gates in [docs/release/gates.md](docs/release/gates.md).
-- Artefakte: `npm run release` erzeugt `artifacts/<version>/` mit Einzeldatei-CLI `calcheck-<version>.cjs`
-  (nur Node.js 22.12+ nötig), `cal-workbench-<version>.vsix`, `THIRD-PARTY-NOTICES.md`, `SHA256SUMS`, `release.json`.
-- Lizenzen gebündelter Pakete: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Projektlizenz: [MIT](LICENSE).
-- Deinstallation und vom Werkzeug angelegte Dateien: [docs/uninstall.md](docs/uninstall.md). Änderungen: [CHANGELOG.md](CHANGELOG.md).
-
-## Technical reference (English)
-
-| Package | Purpose |
+| Paket | Inhalt |
 |---|---|
-| `packages/core` | Source model (CP850, positions), export parser, C/AL parser, platform model, symbols, binder, packages, engine |
-| `packages/cli` | `calcheck` headless entry point |
-| `packages/language-server` | LSP server: overlays, diagnostics, definition, hover, references, outline |
-| `packages/vscode` | VS Code client: commands, TextMate grammar, setup, language client |
+| `packages/core` | Quellmodell (Codepages, Positionen), Exportparser, C/AL-Parser, Plattformmodell, Symbole, Binder, Engine |
+| `packages/cli` | `calcheck` |
+| `packages/language-server` | LSP-Server |
+| `packages/vscode` | VS Code-Extension (bündelt Server und `calcheck`) |
 
-- Specs per step: [`docs/specs/`](docs/specs) · ADRs: [`docs/adr/`](docs/adr) · Core rules: [`docs/rules/core.md`](docs/rules/core.md) · Cops: [`docs/rules/cops.md`](docs/rules/cops.md)
-- Diagnostic and build JSON contracts: [`docs/specs/S01-vertical-slice/design.md`](docs/specs/S01-vertical-slice/design.md)
-- Agent usage (Copilot CLI, Claude Code): [`docs/agents.md`](docs/agents.md)
-- Fixtures are synthetic; provenance: [`fixtures/synthetic/PROVENANCE.md`](fixtures/synthetic/PROVENANCE.md)
+`npm run release` erzeugt `artifacts/<version>/`: Einzeldatei-CLI `calcheck-<version>.cjs`,
+npm-Paket `calcheck-<version>.tgz`, `cal-workbench-<version>.vsix`, `THIRD-PARTY-NOTICES.md`,
+`SHA256SUMS`, `release.json`. Specs: [`docs/specs/`](docs/specs) · ADRs: [`docs/adr/`](docs/adr) ·
+Änderungen: [CHANGELOG.md](CHANGELOG.md) · Deinstallation: [docs/uninstall.md](docs/uninstall.md).
 
-License: not yet decided (release gate, see plan §2.2). Until then all rights reserved.
+Lizenz: [MIT](LICENSE). Lizenzen gebündelter Pakete: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

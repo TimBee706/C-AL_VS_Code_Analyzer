@@ -1,6 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { findProfile, ProfileId } from '../platform-model/profiles';
+import { findProfile, ProfileId, PROFILES } from '../platform-model/profiles';
+import type { ExternalObjectDecl } from '../platform-model/system-objects';
+import { ConfigEncoding, isSupportedEncoding, SUPPORTED_ENCODINGS } from '../source-model/encoding';
+import { OBJECT_TYPES } from '../export-parser/model';
 import { sha256 } from '../source-model/source-file';
 
 export const CONFIG_FILE = 'calconfig.json';
@@ -8,10 +11,12 @@ export const CONFIG_FILE = 'calconfig.json';
 export interface CalConfig {
   schemaVersion: 1;
   target: { version: ProfileId | null; build: string | null };
-  sources: { include: string[]; exclude: string[]; encoding: 'cp850' };
+  sources: { include: string[]; exclude: string[]; encoding: ConfigEncoding };
   packages: { directory: string };
   build: { directory: string; warningsAsErrors: boolean; strictCoverage: boolean };
-  analysis: { preset: 'legacy-safe' | 'recommended' | 'strict'; enabled: boolean; analyzers: string[]; ruleset: string | null };
+  analysis: { preset: 'legacy-safe' | 'recommended' | 'strict'; enabled: boolean; analyzers: string[]; ruleset: string | null; baseline: string | null };
+  /** Objects and functions that exist in the database/platform but not in the export (0.2). */
+  platform: { objects: ExternalObjectDecl[]; functions: string[] };
 }
 
 import { KNOWN_ANALYZERS } from '../analyzers/rules';
@@ -29,7 +34,8 @@ export function defaultConfig(): CalConfig {
     },
     packages: { directory: '.calpackages' },
     build: { directory: '.calbuild', warningsAsErrors: false, strictCoverage: false },
-    analysis: { preset: 'legacy-safe', enabled: true, analyzers: [...KNOWN_ANALYZERS], ruleset: null },
+    analysis: { preset: 'legacy-safe', enabled: true, analyzers: [...KNOWN_ANALYZERS], ruleset: null, baseline: null },
+    platform: { objects: [], functions: [] },
   };
 }
 
@@ -80,7 +86,7 @@ export function validateConfig(raw: unknown): { config: CalConfig; problems: Con
     problems.push({ path: '', message: 'calconfig.json must contain a JSON object.' });
     return { config, problems };
   }
-  checkKeys(raw, ['schemaVersion', 'target', 'sources', 'packages', 'build', 'analysis'], '', problems);
+  checkKeys(raw, ['schemaVersion', 'target', 'sources', 'packages', 'build', 'analysis', 'platform'], '', problems);
   if (raw.schemaVersion !== 1) problems.push({ path: 'schemaVersion', message: `Unsupported schemaVersion ${JSON.stringify(raw.schemaVersion)}; expected 1.` });
 
   if (raw.target !== undefined) {
@@ -90,7 +96,7 @@ export function validateConfig(raw: unknown): { config: CalConfig; problems: Con
       const v = raw.target.version;
       if (v !== null && v !== undefined) {
         const profile = typeof v === 'string' ? findProfile(v) : undefined;
-        if (!profile) problems.push({ path: 'target.version', message: `Unknown target version ${JSON.stringify(v)}. Known: NAV2009, NAV2009SP1, NAV2009R2, NAV2013, NAV2013R2, NAV2015, NAV2016, NAV2017, NAV2018.` });
+        if (!profile) problems.push({ path: 'target.version', message: `Unknown target version ${JSON.stringify(v)}. Known: ${PROFILES.map((p) => p.id).join(', ')}.` });
         else config.target.version = profile.id;
       }
       const b = raw.target.build;
@@ -112,8 +118,9 @@ export function validateConfig(raw: unknown): { config: CalConfig; problems: Con
         else config.sources[key] = v as string[];
       }
       const enc = raw.sources.encoding;
-      if (enc !== undefined && (typeof enc !== 'string' || enc.toLowerCase() !== 'cp850')) {
-        problems.push({ path: 'sources.encoding', message: `Unsupported encoding ${JSON.stringify(enc)}; this release supports 'cp850' only.` });
+      if (enc !== undefined) {
+        if (typeof enc !== 'string' || !isSupportedEncoding(enc)) problems.push({ path: 'sources.encoding', message: `Unsupported encoding ${JSON.stringify(enc)}; supported: ${SUPPORTED_ENCODINGS.join(', ')}.` });
+        else config.sources.encoding = enc.toLowerCase() as ConfigEncoding;
       }
     }
   }
@@ -146,7 +153,11 @@ export function validateConfig(raw: unknown): { config: CalConfig; problems: Con
     const a = raw.analysis;
     if (!isObject(a)) problems.push({ path: 'analysis', message: "'analysis' must be an object." });
     else {
-      checkKeys(a, ['preset', 'enabled', 'analyzers', 'ruleset'], 'analysis.', problems);
+      checkKeys(a, ['preset', 'enabled', 'analyzers', 'ruleset', 'baseline'], 'analysis.', problems);
+      if (a.baseline !== undefined) {
+        if (a.baseline !== null && (typeof a.baseline !== 'string' || !isSafeRelativeFile(a.baseline))) problems.push({ path: 'analysis.baseline', message: "'analysis.baseline' must be a relative file path inside the project or null." });
+        else config.analysis.baseline = a.baseline as string | null;
+      }
       if (a.preset !== undefined) {
         if (a.preset !== 'legacy-safe' && a.preset !== 'recommended' && a.preset !== 'strict') problems.push({ path: 'analysis.preset', message: `Unknown preset ${JSON.stringify(a.preset)}; expected legacy-safe, recommended or strict.` });
         else config.analysis.preset = a.preset;
@@ -169,7 +180,55 @@ export function validateConfig(raw: unknown): { config: CalConfig; problems: Con
       }
     }
   }
+  if (raw.platform !== undefined) {
+    const pf = raw.platform;
+    if (!isObject(pf)) problems.push({ path: 'platform', message: "'platform' must be an object." });
+    else {
+      checkKeys(pf, ['objects', 'functions'], 'platform.', problems);
+      if (pf.functions !== undefined) {
+        if (!Array.isArray(pf.functions) || pf.functions.some((f) => typeof f !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(f))) {
+          problems.push({ path: 'platform.functions', message: "'platform.functions' must be an array of function names (letters, digits, underscore)." });
+        } else config.platform.functions = pf.functions as string[];
+      }
+      if (pf.objects !== undefined) {
+        if (!Array.isArray(pf.objects)) problems.push({ path: 'platform.objects', message: "'platform.objects' must be an array of { \"type\", \"id\" | \"ids\" | \"name\" } entries." });
+        else {
+          pf.objects.forEach((o, i) => {
+            const at = `platform.objects`;
+            if (!isObject(o)) return problems.push({ path: at, message: `Entry ${i + 1} of '${at}' must be an object.` });
+            const unknown = Object.keys(o).filter((k) => !['type', 'id', 'ids', 'name', 'comment'].includes(k));
+            if (unknown.length) return problems.push({ path: at, message: `Entry ${i + 1} of '${at}': unknown key(s) ${unknown.join(', ')}.` });
+            const type = typeof o.type === 'string' ? OBJECT_TYPES.find((t) => t.toLowerCase() === (o.type as string).toLowerCase()) : undefined;
+            if (!type) return problems.push({ path: at, message: `Entry ${i + 1} of '${at}': 'type' must be one of ${OBJECT_TYPES.join(', ')}.` });
+            const decl: ExternalObjectDecl = { type };
+            if (o.id !== undefined) {
+              if (!Number.isInteger(o.id) || (o.id as number) <= 0) return problems.push({ path: at, message: `Entry ${i + 1} of '${at}': 'id' must be a positive integer.` });
+              decl.id = o.id as number;
+            }
+            if (o.ids !== undefined) {
+              const m = typeof o.ids === 'string' ? /^\s*(\d+)\s*\.\.\s*(\d+)\s*$/.exec(o.ids) : null;
+              if (!m || Number(m[1]) > Number(m[2])) return problems.push({ path: at, message: `Entry ${i + 1} of '${at}': 'ids' must be a range like "50000..99999".` });
+              decl.id = Number(m[1]);
+              decl.idTo = Number(m[2]);
+            }
+            if (o.name !== undefined) {
+              if (typeof o.name !== 'string' || !o.name.trim()) return problems.push({ path: at, message: `Entry ${i + 1} of '${at}': 'name' must be a non-empty string.` });
+              decl.name = o.name;
+            }
+            if (decl.id === undefined && decl.name === undefined) return problems.push({ path: at, message: `Entry ${i + 1} of '${at}' needs 'id', 'ids' or 'name'.` });
+            config.platform.objects.push(decl);
+          });
+        }
+      }
+    }
+  }
   return { config, problems };
+}
+
+function isSafeRelativeFile(p: string): boolean {
+  if (!p || path.isAbsolute(p) || /^[A-Za-z]:/.test(p) || /^[a-z][a-z0-9+.-]*:\/\//i.test(p)) return false;
+  const norm = path.posix.normalize(p.replace(/\\/g, '/'));
+  return !norm.startsWith('..') && !norm.startsWith('/');
 }
 
 /** Load calconfig.json from the project root; absent file = exploration mode with defaults. */
