@@ -29,6 +29,21 @@ Alle Tests nutzen anonymisierte Minimalbeispiele.
 - In eckigen Klammern stehende Eigenschaftswerte mit Anführungszeichen und Klammern
   (`InitValue=[!"#$…[\]^_{|}~]`) werden geparst (vorher CAL0001).
 
+- Ein leerer `VAR`-Abschnitt mit einzelnem `;` und abgeschnittene MenuSuite-Namen mit offener
+  Klammer (`Name=… (from Pric;`) werden geparst (vorher CAL0001/CAL0010).
+
+**Weniger Folgemeldungen**
+- Ein fehlendes `END` vor der nächsten Prozedur (auch `BEGIN BEGIN`) ergibt eine Meldung
+  „'END' expected before 'PROCEDURE'“; die folgenden Prozeduren werden normal geprüft (vorher
+  Dutzende Folgefehler).
+
+**Erkennung erweitert**
+- Menüpunkt-Trigger klassischer Forms (`Menu=MENUITEMS`, `OnPush`) werden wie Control-Trigger
+  semantisch geprüft (Argumentanzahl, Felder, Methoden).
+- `CAL0116` gilt auch für Namen in Anführungszeichen (`"Traced By SQLx"` in Tabellencode).
+- Optionen der Systemtabellen `Object`, `AllObj`, `AllObjWithCaption` (Objekttyp), `Date`
+  (Periodentyp) und `Field` (Class) sind modelliert: `Object.Type::Reportx` ergibt CAL0107.
+
 **Neu**
 - `calcheck … --timings` gibt die Zeit pro Phase (Cache laden, Parsen, Index, Binden, Cache
   speichern) auf stderr aus.

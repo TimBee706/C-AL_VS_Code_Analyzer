@@ -148,6 +148,8 @@ export class CalParser {
   parseVarBlock(): VariableDecl[] {
     const vars: VariableDecl[] = [];
     this.expectKeyword('VAR');
+    // An empty VAR section followed by a lone ';' occurs in real exports (P4): skip stray semicolons.
+    while (this.isPunct(';')) this.next();
     while (this.isIdentifierToken(this.peek())) {
       const before = this.peek().start;
       vars.push(...this.parseVariableDecl(false, ';'));
@@ -456,9 +458,24 @@ export class CalParser {
     const begin = this.expectKeyword('BEGIN');
     const start = begin?.start ?? this.peek().start;
     const statements = this.parseStatementList(['END']);
-    this.expectKeyword('END');
+    if (this.isKeyword('END')) this.next();
+    else if (this.atDeclarationStart()) {
+      // A missing END before the next procedure (or a doubled BEGIN): report it once for all open
+      // blocks instead of one cascade message per block and per following line.
+      const t = this.peek();
+      if (this.unclosedAt !== t.start) this.error(`'END' expected before '${t.text}'; a BEGIN is not closed.`, t.start, t.end);
+      this.unclosedAt = t.start;
+    } else this.expectKeyword('END');
     return { kind: 'compound', statements, start, end: this.lastEnd };
   }
+
+  /** Start of the next declaration (PROCEDURE, LOCAL PROCEDURE, VAR, EVENT): never inside a statement. */
+  private atDeclarationStart(): boolean {
+    return this.isKeyword('PROCEDURE') || this.isKeyword('LOCAL') || this.isKeyword('EVENT') || this.isKeyword('VAR');
+  }
+
+  /** Position at which a missing END was already reported. */
+  private unclosedAt = -1;
 
   private parseStatementList(terminators: string[]): Statement[] {
     const statements: Statement[] = [];
@@ -466,6 +483,7 @@ export class CalParser {
       const t = this.peek();
       if (t.kind === 'eof') break;
       if (t.kind === 'keyword' && terminators.includes(t.value)) break;
+      if (this.atDeclarationStart()) break;
       const before = t.start;
       statements.push(this.parseStatement());
       if (this.isPunct(';')) {
@@ -474,7 +492,7 @@ export class CalParser {
       }
       const u = this.peek();
       if (u.kind === 'keyword' && terminators.includes(u.value)) break;
-      if (u.kind === 'eof') break;
+      if (u.kind === 'eof' || this.atDeclarationStart()) break;
       this.error(`';' expected but found '${u.text}'.`, u.start, u.end);
       if (u.start === before) this.next();
       this.syncTo([';'], terminators);

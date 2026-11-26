@@ -222,8 +222,8 @@ ${code}
     const refs = refsOf(a, 'Objects/TAB50020.TXT');
     expect(refs.filter((r) => r === 'field:Search Name')).toHaveLength(2);
     expect(refs).toContain('field:Amount (LCY)');
-    // "FIND" quoted is a name, not the FIND method: unresolved, reported as boundary info
-    expect(a.diagnostics.find((d) => d.file === 'Objects/TAB50020.TXT' && d.id === 'CAL9001')?.message).toContain('FIND');
+    // "FIND" quoted is a name, not the FIND method: undeclared in the table (CAL0116 since 0.3.1)
+    expect(a.diagnostics.find((d) => d.file === 'Objects/TAB50020.TXT' && d.id === 'CAL0116')?.message).toContain('FIND');
   });
 });
 

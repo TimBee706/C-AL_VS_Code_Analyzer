@@ -729,7 +729,7 @@ export class Binder {
     // In a scope whose names are all known (L1, Timo's decision): a table or codeunit, no WITH on
     // a record outside the project or on a modelled system table, not quoted. Only system
     // functions missing from the model can then explain the name; those go to platform.functions.
-    if (!id.quoted && this.safeScope(scope)) {
+    if (this.safeScope(scope)) {
       this.report(
         'CAL0116',
         'warning',

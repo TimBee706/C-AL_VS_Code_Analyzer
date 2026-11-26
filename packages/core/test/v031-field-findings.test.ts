@@ -227,3 +227,106 @@ describe('0.3.1 false positives (N1–N6)', () => {
   });
 });
 
+
+describe('0.3.1 remaining items of the detailed 0.3.0 report', () => {
+  it('N7: CLEAR of a row of a two-dimensional array', async () => {
+    const root = project({
+      'COD50152.TXT': codeunit(50152, '      Qty@1000 : ARRAY [8,10] OF Decimal;\n      Idx@1001 : Integer;', '            CLEAR(Qty[Idx+1]);\n            Qty[1] := 0;'),
+    });
+    expect(found(await analyzeProject({ root }), 'COD50152.TXT')).toEqual(['CAL0111: Array has 2 dimension(s) but 1 index(es) are given.']);
+  });
+
+  it('P4: a lone semicolon after VAR and a cut MenuSuite name with an open parenthesis are parsed', () => {
+    const cu = codeunit(50153, '      X@1000 : Integer;', '            X := 1;', '    PROCEDURE P@1();\n    VAR\n    ;\n    BEGIN\n      X := 2;\n    END;\n');
+    expect(parseExport(cu).diagnostics).toEqual([]);
+    const men = `OBJECT MenuSuite 1091 M
+{
+${OP}  PROPERTIES
+  {
+  }
+  MENUNODES
+  {
+    {                ;[{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000100}] ;NextNodeID=[{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000102}] }
+    { MenuItem       ;[{6A5F2E10-0C1B-4D7A-9E44-3C2B1A000102}] ;Name=Price Change (from Pric;
+                                                                 CaptionML=ENU=Price Change;
+                                                                 RunObjectType=Report;
+                                                                 RunObjectID=50001;
+                                                                 NextNodeID=[{00000000-0000-0000-0000-000000000000}] }
+  }
+}
+`;
+    expect(parseExport(men).diagnostics).toEqual([]);
+  });
+
+  it('cascades: a doubled BEGIN gives one syntax error and the next procedure is still checked', async () => {
+    const cu = codeunit(
+      50154,
+      '      Counter@1000 : Integer;',
+      '            Counter := 1;',
+      '    PROCEDURE A@1();\n    BEGIN\n      BEGIN\n      Counter := 1;\n      IF Counter > 1 THEN\n        Counter := 2;\n    END;\n\n    PROCEDURE B@2();\n    BEGIN\n      Counter := Countr;\n    END;\n',
+    );
+    const a = await analyzeProject({ root: project({ 'COD50154.TXT': cu }) });
+    expect(found(a, 'COD50154.TXT')).toEqual([
+      "CAL0010: 'END' expected before 'PROCEDURE'; a BEGIN is not closed.",
+      "CAL0115: 'Countr' is not declared. Did you mean 'Counter'?",
+    ]);
+  });
+
+  it('L1/L5: a quoted undeclared name in table code is CAL0116', async () => {
+    const t = table(50155, '', '    PROCEDURE P@1();\n    BEGIN\n      "Traced By SQLx" := TRUE;\n    END;\n');
+    const a = await analyzeProject({ root: project({ 'TAB50155.TXT': t }) });
+    expect(found(a, 'TAB50155.TXT')).toEqual([expect.stringMatching(/^CAL0116: 'Traced By SQLx' is not declared/)]);
+  });
+
+  it('L2: option members of the Object system table are checked', async () => {
+    const root = project({
+      'COD50156.TXT': codeunit(50156, '      Obj@1000 : Record 2000000001;', '            Obj.SETRANGE(Type,Obj.Type::Report);\n            IF Obj.Type = Obj.Type::Reportx THEN;'),
+    });
+    expect(found(await analyzeProject({ root }), 'COD50156.TXT')).toEqual([expect.stringMatching(/^CAL0107: 'Reportx' is not an option/)]);
+  });
+
+  it('L-Form: menu item triggers of classic forms are checked like control triggers', async () => {
+    const form = `OBJECT Form 50157 F
+{
+${OP}  PROPERTIES
+  {
+    Width=8000;
+    Height=6000;
+    SourceTable=Table50140;
+  }
+  CONTROLS
+  {
+    { 1   ;MenuButton   ;2500 ;200  ;2200 ;550  ;Caption=Functions;
+                                                 Menu=MENUITEMS
+                                                 {
+                                                   { 1      ;MenuItem   ;Caption=Mark;
+                                                                         OnPush=BEGIN
+                                                                                  MarkObject(R,1);
+                                                                                  R.Blockedz := TRUE;
+                                                                                END;
+                                                                                 }
+                                                   { 2      ;MenuItem   ;MenuItemType=Separator }
+                                                 }
+                                                  }
+  }
+  CODE
+  {
+    VAR
+      R@1000 : Record 50140;
+
+    PROCEDURE MarkObject@1(VAR R2@1000 : Record 50140);
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`;
+    const a = await analyzeProject({ root: project({ 'TAB50140.TXT': REC_TABLE, 'FOR50157.TXT': form }) });
+    expect(found(a, 'FOR50157.TXT')).toEqual([
+      "CAL0105: procedure 'MarkObject' expects 1 argument(s), 2 given.",
+      expect.stringMatching(/^CAL0101: 'Blockedz' is not a field/),
+    ]);
+  });
+});
