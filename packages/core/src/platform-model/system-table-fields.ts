@@ -17,6 +17,19 @@ const OPTIONS: Record<string, string[]> = {
   '2000000041/7': ['Normal', 'FlowField', 'FlowFilter'],
 };
 
+/**
+ * Localised option names seen in real exports (option names of system tables follow the language of
+ * the C/SIDE installation: `Calendar."Period Type"::Jahr` in a German database, 0.3.2).
+ */
+const LOCALISED_OPTIONS: Record<string, string[]> = {
+  '2000000007/1': ['Tag', 'Woche', 'Monat', 'Quartal', 'Jahr'],
+};
+
+/** Option names accepted besides the modelled English ones for a system table field. */
+export function localisedSystemOptions(tableId: number | undefined, fieldId: number): string[] {
+  return tableId === undefined ? [] : LOCALISED_OPTIONS[`${tableId}/${fieldId}`] ?? [];
+}
+
 const MODELS: { id: number; name: string; fields: [number, string, string][] }[] = [
   {
     id: 2000000001,

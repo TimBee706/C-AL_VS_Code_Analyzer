@@ -278,11 +278,11 @@ ${OP}  PROPERTIES
     expect(found(a, 'TAB50155.TXT')).toEqual([expect.stringMatching(/^CAL0116: 'Traced By SQLx' is not declared/)]);
   });
 
-  it('L2: option members of the Object system table are checked', async () => {
+  it('L2: option members of the Object system table are checked (CAL0117 warning since 0.3.2)', async () => {
     const root = project({
       'COD50156.TXT': codeunit(50156, '      Obj@1000 : Record 2000000001;', '            Obj.SETRANGE(Type,Obj.Type::Report);\n            IF Obj.Type = Obj.Type::Reportx THEN;'),
     });
-    expect(found(await analyzeProject({ root }), 'COD50156.TXT')).toEqual([expect.stringMatching(/^CAL0107: 'Reportx' is not an option/)]);
+    expect(found(await analyzeProject({ root }), 'COD50156.TXT')).toEqual([expect.stringMatching(/^CAL0117: 'Reportx' is not a known option of Object\."Type"/)]);
   });
 
   it('L-Form: menu item triggers of classic forms are checked like control triggers', async () => {

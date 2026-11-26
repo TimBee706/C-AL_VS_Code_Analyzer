@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.3.2 — Preview (26.11.2026)
+
+Testlauf von 0.3.1 am echten Navision-4.0-SP3-Projekt. Alle Tests nutzen anonymisierte Minimalbeispiele.
+
+**Verhaltensänderung seit 0.3.1 (zur Erinnerung)**
+- `CAL0113`–`CAL0117` sind Warnings. Ein Gate nur auf Errors sieht sie nicht; sie wirken mit
+  `--warnings-as-errors` oder wenn sie im Ruleset auf `Error` gestellt werden.
+
+**Falsche Meldungen behoben**
+- Optionen von Systemtabellen (nicht im Export): Namen hängen von der Sprache der Installation ab.
+  Deutsche Namen der Tabelle Date (`"Period Type"::Jahr`, `Tag`, `Woche`, `Monat`, `Quartal`) und
+  Zahlenwerte (`Object.Type::"9"`) werden akzeptiert; ein unbekannter Name ist die neue Warning
+  `CAL0117` statt Error `CAL0107`.
+- Zahlenwerte jenseits des OptionStrings (`"Cross-Reference Type"::"4"` bei vier Optionen) sind
+  gültig: C/SIDE schreibt so Werte ohne Namen. Ein Zahlenwert für einen benannten Wert bleibt CAL0107.
+- `DIALOG.CONFIRM`, `DIALOG.STRMENU`, `SYSTEM.ENVIRON` sind bekannt.
+- Implizite Trigger-Parameter in Forms, Pages und Reports: `Steps` (OnNextRecord), `Which`
+  (OnFindRecord), `Text` (OnLookup, OnFormat, OnAfterInput, OnInputChange), `BelowxRec`
+  (OnInsertRecord, OnNewRecord).
+- Argumente einer unbekannten Methode (`R.SETCURRENTKEYS(Code)`) erzeugen keine Folgemeldungen
+  CAL0115/CAL0116 mehr; die Methode selbst bleibt CAL0101.
+
+**Erkennung**
+- Tippfehler in Report-Code werden wieder erkannt (CAL0115), auch wenn ein Datenelement auf einer
+  Systemtabelle (z. B. `Integer`) liegt. 0.3.1 hatte die Prüfung für solche Reports abgeschaltet.
+- `CAL0116` gilt jetzt auch in Forms, Pages und Reports (alle Datenelement-Namen bekannt, Objekt
+  vollständig): `"Insert Datex"` in `OnAfterGetRecord` wird gemeldet.
+
+**Meldungstexte**
+- Verweis auf ein Objekt mit doppelter Objekt-ID: CAL0102 nennt die doppelten Dateien statt
+  „not part of the analysed files“.
+- CAL9001 bei `Codeunit.Prozedur := Wert` sagt, dass C/SIDE die Zeile vermutlich nicht kompiliert.
+- CAL0101 in `TableRelation`/`CalcFormula` zitiert den Feldnamen wie im Quelltext (Leerzeichen).
+- `calcheck rules` ohne `calconfig.json` gibt keinen Hinweis auf den Explorationsmodus mehr aus.
+
 ## 0.3.1 — Preview (26.11.2026)
 
 Testlauf von 0.3.0 am echten Navision-4.0-SP3-Projekt: neue Fehlalarme der 0.3-Regeln behoben.

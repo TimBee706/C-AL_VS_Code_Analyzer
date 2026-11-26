@@ -61,6 +61,7 @@ export const CORE_RULES: readonly CoreRule[] = [
   { id: 'CAL0114', title: 'Procedure without return value used as a value', category: 'core', defaultSeverity: 'warning', configurable: 'any' },
   { id: 'CAL0115', title: 'Undeclared name close to a declared one (probable typo)', category: 'core', defaultSeverity: 'warning', configurable: 'any' },
   { id: 'CAL0116', title: 'Undeclared name in a table or codeunit', category: 'core', defaultSeverity: 'warning', configurable: 'any' },
+  { id: 'CAL0117', title: 'Unknown option name of a system table (language-dependent)', category: 'core', defaultSeverity: 'warning', configurable: 'any' },
   { id: 'CAL0113', title: 'Duplicate declaration (field number, field name, variable, procedure)', category: 'core', defaultSeverity: 'warning', configurable: 'any' },
   { id: 'CAL9001', title: 'Name not resolved by the current model (analysis boundary)', category: 'coverage', defaultSeverity: 'info' },
   { id: 'CAL9002', title: 'Section analysed structurally only (analysis boundary)', category: 'coverage', defaultSeverity: 'info' },
