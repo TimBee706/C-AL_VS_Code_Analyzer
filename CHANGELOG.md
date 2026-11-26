@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.3.1 — Preview (26.11.2026)
+
+Testlauf von 0.3.0 am echten Navision-4.0-SP3-Projekt: neue Fehlalarme der 0.3-Regeln behoben.
+Alle Tests nutzen anonymisierte Minimalbeispiele.
+
+**Gate-Qualität**
+- Die neuen Prüfungen `CAL0113`, `CAL0114`, `CAL0115` und `CAL0116` laufen vorerst als **Warning**
+  und sind per Ruleset frei einstellbar (`Error`, `Info`, `Hidden`, `None`). Sie werden erst nach
+  Läufen gegen mehrere reale Repositories auf Error gestellt. Wer sie schon jetzt als Gate will,
+  setzt sie im Ruleset auf `Error`.
+
+**Falsche Meldungen behoben**
+- `ACTION::OK`, `ACTION::LookupOK` usw. sind Optionen des Systemtyps ACTION (vorher CAL0116).
+- Klassische Systemfunktionen `VARIANT2DATE`, `VARIANT2TIME`, `DATI2VARIANT`, `COPYSTREAM`,
+  `CONTEXTURL`, `GETSTAMP`, `SETSTAMP` sind im Plattformmodell (Modellversion `baseline-0.6`).
+- Codeunits mit `TableNo`: In `OnRun` sind Felder und Methoden von `Rec` auch unqualifiziert
+  sichtbar (`TESTFIELD(Blocked,FALSE)`, `MODIFY`).
+- Klassische Reports: `DataItemVarName=` deklariert die Datenelement-Variable (vorher CAL0115
+  „Did you mean …“). Ist der Name eines Datenelements unbekannt (Tabelle nicht im Export), entfällt
+  die Tippfehler-Prüfung CAL0115 für das Objekt.
+- `CalcFormula`/`TableRelation`: `FIELD(FILTER(x))` und `FIELD(UPPERLIMIT(x))` prüfen das Feld `x`
+  statt den ganzen Ausdruck (vorher CAL0101).
+- Zuweisung an eine Prozedur (`Progressbar.BarSize := 50` auf eine Codeunit-Variable) ergibt nur
+  noch einen CAL9001-Hinweis statt CAL0105 und CAL0114 an derselben Stelle.
+- Eine Zeile eines zweidimensionalen Arrays darf als Argument übergeben werden
+  (`FormatAddr.Customer(CustAddr[ColumnNo],Customer)`), vorher CAL0111.
+- In eckigen Klammern stehende Eigenschaftswerte mit Anführungszeichen und Klammern
+  (`InitValue=[!"#$…[\]^_{|}~]`) werden geparst (vorher CAL0001).
+
+- Ein leerer `VAR`-Abschnitt mit einzelnem `;` und abgeschnittene MenuSuite-Namen mit offener
+  Klammer (`Name=… (from Pric;`) werden geparst (vorher CAL0001/CAL0010).
+
+**Weniger Folgemeldungen**
+- Ein fehlendes `END` vor der nächsten Prozedur (auch `BEGIN BEGIN`) ergibt eine Meldung
+  „'END' expected before 'PROCEDURE'“; die folgenden Prozeduren werden normal geprüft (vorher
+  Dutzende Folgefehler).
+
+**Erkennung erweitert**
+- Menüpunkt-Trigger klassischer Forms (`Menu=MENUITEMS`, `OnPush`) werden wie Control-Trigger
+  semantisch geprüft (Argumentanzahl, Felder, Methoden).
+- `CAL0116` gilt auch für Namen in Anführungszeichen (`"Traced By SQLx"` in Tabellencode).
+- Optionen der Systemtabellen `Object`, `AllObj`, `AllObjWithCaption` (Objekttyp), `Date`
+  (Periodentyp) und `Field` (Class) sind modelliert: `Object.Type::Reportx` ergibt CAL0107.
+
+**Neu**
+- `calcheck … --timings` gibt die Zeit pro Phase (Cache laden, Parsen, Index, Binden, Cache
+  speichern) auf stderr aus.
+
 ## 0.3.0 — Preview (26.11.2026)
 
 Zweiter Testlauf am echten Navision-4.0-SP3-Projekt (5270 Objekte): Fehlalarme, stille

@@ -172,8 +172,16 @@ export function parseFilterList(s: string, from: number, to: number): RelFilter[
       const valueStart = s.indexOf(value, eq + 1);
       const inner = /FIELD\s*\(/i.exec(value);
       if (inner) {
-        const open = valueStart + inner.index + inner[0].length;
-        const close = matchingClose(s, open - 1, part.end);
+        let open = valueStart + inner.index + inner[0].length;
+        let close = matchingClose(s, open - 1, part.end);
+        // FIELD(FILTER(Totaling)), FIELD(UPPERLIMIT(Date Filter)): function forms around the field (N3)
+        for (let m: RegExpExecArray | null; close > 0 && (m = /^\s*(?:FILTER|UPPERLIMIT)\s*\(/iy.exec(s.slice(open, close))); ) {
+          const o = open + m[0].length;
+          const c = matchingClose(s, o - 1, close + 1);
+          if (c < 0) break;
+          open = o;
+          close = c;
+        }
         if (close > 0) filter.sourceField = trimmed(s, open, close);
       }
     }

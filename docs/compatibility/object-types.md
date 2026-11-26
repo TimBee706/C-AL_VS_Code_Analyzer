@@ -12,7 +12,7 @@ Stand: S05. Implizite Kontexte je Objektart: [ADR-0004](../adr/0004-name-resolut
 | XMLport | alle | ja | Knoten (Element/Attribut, Text/Table/Field), Request-Page | ja (S04) | `SourceField` ungebunden |
 | Query | NAV 2013+ | ja | DataItems, Columns, Filter | ja (S04) | `DataSource`, `DataItemLink` ungebunden |
 | MenuSuite | alle | ja | Knoten, `RunObjectType`/`RunObjectID` | – | – |
-| Form | NAV 2009 | ja | Controls (Classic-Aufbau), `SourceTable`, `RunObject` | ja (S04) | `MENUITEMS` nur strukturell; Clientsemantik nicht modelliert |
+| Form | NAV 2009 | ja | Controls (Classic-Aufbau), `SourceTable`, `RunObject` | ja (S04) | `MENUITEMS` wie Controls (Trigger gebunden, seit 0.3.1); Clientsemantik nicht modelliert |
 | Dataport | NAV 2009 | ja | DataItems, Felder | ja (S04) | Clientsemantik nicht modelliert |
 
 Alle Angaben sind mit synthetischen Fixtures belegt, nicht mit echten Exporten (siehe [Matrix](matrix.md)).

@@ -135,6 +135,9 @@ class ExportScanner {
     return { objects, diagnostics, structuralOnlySections: structuralOnly, payloadSections: this.payload, unanalysedProperties: unanalysed };
   }
 
+  /** Type of the object being parsed. */
+  private objectType = '';
+
   private parseObject(): ObjectNode | undefined {
     const start = this.i;
     const lineEnd = this.lineEnd(start);
@@ -148,6 +151,7 @@ class ExportScanner {
     const idStart = line.indexOf(m[2], typeStart - start + m[1].length) + start;
     const nameStart = line.indexOf(m[3], idStart - start + m[2].length) + start;
     const type = normalizeObjectType(m[1]);
+    this.objectType = type ?? '';
     if (!type) {
       this.error(`Unknown object type '${m[1]}'.`, typeStart, typeStart + m[1].length);
       return undefined;
@@ -451,11 +455,15 @@ class ExportScanner {
       if (inQuote) {
         if (c === '"') inQuote = false;
         else if (c === '\r' || c === '\n') inQuote = false; // never let a stray quote swallow lines
-      } else if (c === '"') inQuote = true;
+      } else if (c === '"' && depthBracket === 0) inQuote = true; // quotes inside [...] are text: InitValue=[!"#$...[\]^_{|}~] (N5)
       else if (c === '[') depthBracket++;
       else if (c === ']') depthBracket = Math.max(0, depthBracket - 1);
       else if (depthBracket === 0) {
-        if (c === '(') depthParen++;
+        // MenuSuite names are cut at a fixed length by C/SIDE (`Name=Resource Price Chg. (from Pric;`):
+        // their parentheses need not balance, and no MenuSuite property spans lines.
+        if (this.objectType === 'MenuSuite' && (c === '(' || c === ')')) {
+          // plain text
+        } else if (c === '(') depthParen++;
         else if (c === ')') depthParen = Math.max(0, depthParen - 1);
         else if (depthParen === 0 && (c === ';' || (inRow && c === '}'))) break;
         else if (!inRow && c === '}' && depthParen === 0) break;

@@ -112,11 +112,9 @@ function interpretRows(ctx: Ctx, section: SectionNode, layout: Layout, kind: Ele
 /** ActionList=ACTIONS { ... } and MenuItems=MENUITEMS { ... } property blocks. */
 function interpretEmbedded(ctx: Ctx, p: PropertyNode): void {
   if (!p.section) return;
+  // Classic form menu items: { Id ; MenuItem ; Properties } like form controls (0.3.1, L-Form);
+  // their OnPush triggers are bound with the form's record context.
   const layout: Layout = p.section.name === 'MENUITEMS' ? 'form' : 'page';
-  if (p.section.name === 'MENUITEMS') {
-    // Classic form menu items have no verified layout yet: keep them structural (counted).
-    return;
-  }
   interpretRows(ctx, p.section, layout, 'action', p.section.name);
 }
 

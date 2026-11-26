@@ -3,9 +3,20 @@ import type { ObjectSymbol } from '../symbols/model';
 /**
  * Fields of the system tables whose layout is stable from Navision 4.0 to NAV 2018 (L2). Each list
  * is the union over all supported versions, so a field that exists in only some versions is never
- * reported as unknown. Option fields carry no members: option values are not checked (the member
- * lists differ between versions). Tables that are not listed here stay an analysis boundary.
+ * reported as unknown. Option members are modelled only where they are stable across versions
+ * (object types, period types, field classes; 0.3.1, L2); other option fields carry no members and
+ * their values are not checked. Tables that are not listed here stay an analysis boundary.
  */
+/** Object types, union over NAV 4.0–2018, at their ordinal positions. */
+const OBJECT_TYPES = ['TableData', 'Table', 'Form', 'Report', 'Dataport', 'Codeunit', 'XMLport', 'MenuSuite', 'Page', 'Query', 'System', 'FieldNumber'];
+const OPTIONS: Record<string, string[]> = {
+  '2000000001/1': OBJECT_TYPES,
+  '2000000038/1': OBJECT_TYPES,
+  '2000000058/1': OBJECT_TYPES,
+  '2000000007/1': ['Date', 'Week', 'Month', 'Quarter', 'Year'],
+  '2000000041/7': ['Normal', 'FlowField', 'FlowFilter'],
+};
+
 const MODELS: { id: number; name: string; fields: [number, string, string][] }[] = [
   {
     id: 2000000001,
@@ -66,7 +77,7 @@ export function systemTableSymbol(id: number | undefined, name: string | undefin
       properties: {},
       fields: m.fields.map(([fid, fname, dataType]) => {
         const t = /^([A-Za-z]+?)(\d+)?$/.exec(dataType);
-        return { symbolId: `system:Table:${m.id}/field:${fid}`, id: fid, name: fname, dataType, length: t?.[2] ? Number(t[2]) : undefined, optionMembers: [], location };
+        return { symbolId: `system:Table:${m.id}/field:${fid}`, id: fid, name: fname, dataType, length: t?.[2] ? Number(t[2]) : undefined, optionMembers: OPTIONS[`${m.id}/${fid}`] ?? [], location };
       }),
       procedures: [],
       globals: [],

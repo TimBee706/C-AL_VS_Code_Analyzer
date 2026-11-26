@@ -5,7 +5,7 @@
  * names are therefore reported as coverage, not as errors, until the model reaches `tested`.
  */
 
-export const PLATFORM_MODEL_VERSION = 'baseline-0.5';
+export const PLATFORM_MODEL_VERSION = 'baseline-0.6';
 
 /** Record data type methods (union over NAV 2009–2018). */
 export const RECORD_METHODS = new Set([
@@ -69,6 +69,8 @@ export const GLOBAL_FUNCTIONS = new Set([
   'DOWNLOADFROMSTREAM', 'ENVIRON', 'ERASE', 'EXISTS', 'FILE', 'GETDEFAULTTABLECONNECTION', 'RECORDLEVELLOCKING',
   'REGISTERTABLECONNECTION', 'RENAME', 'SETDEFAULTTABLECONNECTION', 'UNREGISTERTABLECONNECTION', 'UPLOAD',
   'UPLOADINTOSTREAM', 'YIELD',
+  // 0.3.1: classic variant/stream/stamp functions found on a NAV 4.0 SP3 repository (N1b)
+  'CONTEXTURL', 'COPYSTREAM', 'DATI2VARIANT', 'GETSTAMP', 'SETSTAMP', 'VARIANT2DATE', 'VARIANT2TIME',
 ]);
 
 /** Implicit variables per object context. */

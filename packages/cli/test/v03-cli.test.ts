@@ -82,3 +82,14 @@ describe('calcheck 0.3: no silent green gate', () => {
     expect(r.stderr).toMatch(/schemaVersion is missing: add "schemaVersion": 1/);
   });
 });
+
+describe('calcheck 0.3.1: --timings', () => {
+  it('prints the wall time per phase to stderr and leaves stdout and the exit code alone', () => {
+    const root = copyFixture(S03);
+    const plain = calcheck(['check', '--project', root, '--format', 'json']);
+    const r = calcheck(['check', '--project', root, '--format', 'json', '--timings']);
+    expect(r.code).toBe(plain.code);
+    expect(JSON.parse(r.stdout).summary).toEqual(JSON.parse(plain.stdout).summary);
+    expect(r.stderr).toMatch(/^timings: start \d+ ms, cache-load \d+ ms, .*parse \d+ ms, .*bind \d+ ms, .*total \d+ ms$/m);
+  });
+});
