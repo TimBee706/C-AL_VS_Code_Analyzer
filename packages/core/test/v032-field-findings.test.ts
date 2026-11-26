@@ -135,10 +135,10 @@ describe('0.3.2 findings of the 0.3.1 run', () => {
     ]);
   });
 
-  it('an ordinal beyond the OptionString is accepted (C/SIDE writes nameless values as numbers)', async () => {
-    const t = table(50161, '    { 2   ;   ;Kind                ;Option        ;OptionString=[ ,Customer,Vendor,Bar Code] }', '    PROCEDURE P@1();\n    BEGIN\n      IF Kind = Kind::"4" THEN;\n      IF Kind = Kind::Vendorx THEN;\n    END;\n');
+  it('an ordinal of a blank member is accepted; beyond the OptionString it is a CAL0118 warning (0.3.3)', async () => {
+    const t = table(50161, '    { 2   ;   ;Kind                ;Option        ;OptionString=[ ,Customer,Vendor,Bar Code] }', '    PROCEDURE P@1();\n    BEGIN\n      IF Kind = Kind::"0" THEN;\n      IF Kind = Kind::"4" THEN;\n      IF Kind = Kind::Vendorx THEN;\n    END;\n');
     const a = await analyzeProject({ root: project({ 'TAB50161.TXT': t }) });
-    expect(found(a, 'TAB50161.TXT')).toEqual([expect.stringMatching(/^CAL0107: 'Vendorx' is not an option/)]);
+    expect(found(a, 'TAB50161.TXT')).toEqual([expect.stringMatching(/^CAL0118: Option ordinal 4 is beyond the OptionString/), expect.stringMatching(/^CAL0107: 'Vendorx' is not an option/)]);
   });
 
   it('E04c: typos in report code are found again when a data item is on a system table', async () => {
@@ -225,8 +225,8 @@ ${OP}  PROPERTIES
 }
 `;
     const a = await analyzeProject({ root: project({ 'TAB50140.TXT': REC_TABLE, 'FOR50163.TXT': form }) });
+    // 0.3.3: unknown names in forms are CAL9001 info again (uncertain model)
     expect(found(a, 'FOR50163.TXT')).toEqual([
-      expect.stringMatching(/^CAL0116: 'Insert Datex' is not declared .* of Form 50163/),
       expect.stringMatching(/^CAL0101: 'SETCURRENTKEYS' is not a field, procedure or method/),
     ]);
   });

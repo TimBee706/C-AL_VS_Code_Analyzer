@@ -502,6 +502,8 @@ async function run(argv: string[]): Promise<number> {
 
   if (o.command === 'init') return init(o);
   if (o.command === 'doctor') return doctor(o);
+  // watch runs until stopped; a timeout would silently do nothing (0.3.3)
+  if (o.command === 'watch' && o.timeoutSec !== undefined) return toolError(o, '--timeout is not supported for watch (it runs until stopped with Ctrl+C). Use it with check, symbols, build or rebuild.', EXIT.toolError);
   if (o.command === 'watch') return watchProject(o);
   if (o.command === 'rules' && o.rest[0]?.toLowerCase() === 'list') o.rest.shift();
 

@@ -234,7 +234,10 @@ class ExportScanner {
         this.i++;
         return { ...base, kind: 'payload', end: this.i, semanticSupport: 'supported' };
       }
-      const at = this.text.indexOf(marker, this.i);
+      // C/SIDE does not always write the marker in upper case (`END_OF_RDLDatA` in NAV exports, 0.3.3)
+      const re = new RegExp(marker, 'gi');
+      re.lastIndex = this.i;
+      const at = re.exec(this.text)?.index ?? -1;
       if (at < 0) {
         this.error(`Embedded ${name} payload is not terminated by ${marker}.`, start, nameSpan.end);
         return undefined;
@@ -446,6 +449,22 @@ class ExportScanner {
         start: nameStart,
         end: this.i,
       };
+    }
+    // A value in square brackets (CaptionML=[...], InitValue=[...]) is text up to the closing ']';
+    // C/SIDE doubles a ']' inside it (`InitValue=[a[\]]b]` is `a[\]b`, 0.3.3).
+    if (this.text[this.i] === '[') {
+      let j = this.i + 1;
+      while (j < this.text.length) {
+        if (this.text[j] === ']') {
+          if (this.text[j + 1] === ']') {
+            j += 2;
+            continue;
+          }
+          break;
+        }
+        j++;
+      }
+      if (j < this.text.length) this.i = j + 1;
     }
     let depthParen = 0;
     let depthBracket = 0;
