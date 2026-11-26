@@ -535,7 +535,8 @@ async function run(argv: string[]): Promise<number> {
   }
   if (!loaded.configPath) {
     if (o.requireConfig) return toolError(o, `No ${CONFIG_FILE} in ${o.project} (--require-config). Run 'calcheck init --target <profile>'.`, EXIT.toolError);
-    log('calcheck: no calconfig.json found — exploration mode with default settings; profile not confirmed.');
+    // `rules` only lists the catalogue: the analysis mode does not matter there
+    if (o.command !== 'rules') log('calcheck: no calconfig.json found — exploration mode with default settings; profile not confirmed.');
   }
   if (['check', 'build', 'rebuild', 'symbols', 'baseline'].includes(o.command) && !(o.command === 'symbols' && o.status)) {
     // A gate must not pass silently because the configuration points at nothing (K1, K2).

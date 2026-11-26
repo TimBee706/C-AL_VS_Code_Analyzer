@@ -26,8 +26,9 @@ import {
   RECORD_METHODS,
 } from '../platform-model/builtins';
 import { SYSTEM_TABLE_MIN_ID } from '../platform-model/system-objects';
-import { systemTableSymbol } from '../platform-model/system-table-fields';
+import { localisedSystemOptions, systemTableSymbol } from '../platform-model/system-table-fields';
 import type { FieldSymbol, ObjectSymbol, ProcedureSymbol, TypeInfo, VariableSymbol } from '../symbols/model';
+import { objectKey } from '../symbols/model';
 import { formatType, typeInfoFromField, typeInfoFromRef, variableSymbol } from '../symbols/extract';
 import type { ProjectIndex } from '../symbols/index-store';
 
@@ -98,9 +99,26 @@ interface Typed {
   recordMethod?: { ctx: RecordCtx; name: string };
   /** The expression calls a procedure that returns no value (name of the procedure). */
   noValue?: string;
+  /** The expression is a member that does not exist on its record (already reported). */
+  unknownMember?: boolean;
 }
 
 const UNKNOWN: TypeInfo = { kind: 'unknown' };
+/** Object types whose code scopes can be complete, so that an unknown name is undeclared (CAL0116). */
+const SAFE_SCOPE_TYPES = new Set(['Table', 'Codeunit', 'Form', 'Page', 'Report']);
+
+/** Implicit parameters of client triggers (name, type), by trigger name (0.3.2). */
+const TRIGGER_PARAMETERS = new Map<string, [string, string][]>([
+  ['ONNEXTRECORD', [['Steps', 'INTEGER']]],
+  ['ONFINDRECORD', [['Which', 'TEXT']]],
+  ['ONLOOKUP', [['Text', 'TEXT']]],
+  ['ONFORMAT', [['Text', 'TEXT']]],
+  ['ONAFTERINPUT', [['Text', 'TEXT']]],
+  ['ONINPUTCHANGE', [['Text', 'TEXT']]],
+  ['ONINSERTRECORD', [['BelowxRec', 'BOOLEAN']]],
+  ['ONNEWRECORD', [['BelowxRec', 'BOOLEAN']]],
+]);
+
 /** System option type of FORM.RUNMODAL / PAGE.RUNMODAL results (`ACTION::LookupOK`). */
 const ACTION_TYPE: TypeInfo = { kind: 'option', members: ['OK', 'Cancel', 'LookupOK', 'LookupCancel', 'Yes', 'No', 'RunObject', 'RunSystem'] };
 /** Simple types that can never be indexed (Text/Code allow character access). */
@@ -228,6 +246,8 @@ export class Binder {
   private implicitsIncomplete = false;
   /** The call argument being bound, when it is an index expression (a row of an array may be passed). */
   private rowArgument?: Expression;
+  /** > 0 while binding arguments of an unknown method: undeclared names are not reported. */
+  private quietNames = 0;
 
   private implicitVar(name: string, type: TypeInfo, typeText: string, location = this.self.location): VariableSymbol {
     return { symbolId: `${this.self.symbolId}/implicit:${name}`, name, typeText, type, location };
@@ -286,7 +306,8 @@ export class Binder {
       // classic data items default to the name of their table
       const ref = objectRefsOf(el.properties, this.node.type)[0];
       const table = ref?.id !== undefined ? this.index.get('Table', ref.id) : undefined;
-      return table?.name;
+      // Data items on system tables (Integer, Date, ...) are named after the system table (E04c, 0.3.2)
+      return table?.name ?? (ref?.id !== undefined ? systemTableSymbol(ref.id, undefined)?.name : undefined);
     }
     if (el.kind === 'xmlNode') return el.name;
     return undefined;
@@ -353,6 +374,12 @@ export class Binder {
     const same = id === undefined && name ? this.index.namesakes(type, name) : [];
     if (same.length > 1) {
       this.report('CAL0112', 'error', 'core', `${type} "${name}"${context} is ambiguous: ${same.length} objects have this name (${same.map((o) => o.id).join(', ')}).`, span);
+      return;
+    }
+    const dups = id !== undefined ? this.index.duplicates.get(objectKey(type, id)) : undefined;
+    if (dups) {
+      // The object is in the export more than once (CAL0004): name the cause instead of "not part of the analysed files"
+      this.report('CAL0102', 'warning', 'core', `${type} ${id}${context} has a duplicate object id (${dups.map((o) => o.relativePath).join(', ')}) and cannot be resolved until one copy is removed.`, span);
       return;
     }
     this.report(
@@ -473,6 +500,12 @@ export class Binder {
           type: { kind: 'record', tableId: tableNo },
           location: this.self.location,
         });
+      }
+    }
+    // Implicit parameters of form/page triggers: OnNextRecord(Steps), OnFindRecord(Which), OnLookup(VAR Text), ...
+    if (this.node.type === 'Form' || this.node.type === 'Page' || this.node.type === 'Report' || this.node.type === 'Dataport') {
+      for (const [name, typeName] of TRIGGER_PARAMETERS.get(prop.name.toUpperCase()) ?? []) {
+        if (!scope.implicit.has(name.toUpperCase())) scope.implicit.set(name.toUpperCase(), this.implicitVar(name, { kind: 'simple', name: typeName }, typeName));
       }
     }
     this.bindTrigger(prop.trigger, scope, globals, `${this.self.symbolId}/trigger:${prop.name.toUpperCase()}@${prop.start}`, prop.valueSpan);
@@ -721,6 +754,10 @@ export class Binder {
     }
     // A name one typo away from a declared name is almost certainly a typo (L1): an error, not a
     // model gap. Other unknown names stay an analysis boundary until the platform model is `tested`.
+    if (this.quietNames > 0) {
+      this.coverage.unresolvedNames++;
+      return { type: UNKNOWN };
+    }
     const similar = id.quoted || this.implicitsIncomplete ? undefined : this.similarName(upper, scope, globals);
     if (similar) {
       this.report('CAL0115', 'warning', 'core', `'${id.name}' is not declared. Did you mean '${similar}'?`, id);
@@ -747,7 +784,10 @@ export class Binder {
 
   /** Whether every name visible in `scope` is known, so an unresolved name is undeclared (CAL0116). */
   private safeScope(scope: Scope): boolean {
-    if (this.node.type !== 'Table' && this.node.type !== 'Codeunit') return false;
+    // Forms, pages and reports since 0.3.2 (L-Form): their controls are not variables (CurrForm.Name),
+    // data item names must all be known. XMLports and dataports keep unknown names as CAL9001.
+    if (!SAFE_SCOPE_TYPES.has(this.node.type)) return false;
+    if (this.implicitsIncomplete) return false;
     if (this.self.extraction !== 'complete') return false;
     const known = (c: RecordCtx) => c.status === 'found' && !!c.table && c.table.uri !== '';
     if (scope.implicitRecord && !known(scope.implicitRecord)) return false;
@@ -774,7 +814,9 @@ export class Binder {
         `'${member.name}' is not a field, procedure or method of Table ${ctx.table!.id} "${ctx.table!.name}".`,
         member,
       );
-      return { type: UNKNOWN };
+      // Arguments of an unknown method (SETCURRENTKEYS(Field)) may be field names of the record:
+      // they are not reported as undeclared names (0.3.2).
+      return { type: UNKNOWN, unknownMember: true };
     }
     if (t.kind === 'object') {
       if (t.objectType !== 'Codeunit') return this.objectVariableMember(t, member);
@@ -830,7 +872,7 @@ export class Binder {
     const t = this.visitExpression(e, scope, globals);
     if (t.target?.kind === 'procedure') {
       const p = t.target.procedure;
-      this.report('CAL9001', 'info', 'coverage', `Assignment to procedure '${p.name}' is not modelled; checks of this statement are skipped.`, e, 'heuristic');
+      this.report('CAL9001', 'info', 'coverage', `Assignment to procedure '${p.name}': C/AL has no assignment to procedures, C/SIDE may not compile this line. Checks of this statement are skipped.`, e, 'heuristic');
       return undefined;
     }
     return t;
@@ -875,7 +917,9 @@ export class Binder {
             argTypes.push(undefined);
           } else {
             this.rowArgument = arg.kind === 'index' ? arg : undefined;
+            if (callee.unknownMember) this.quietNames++;
             argTypes.push(this.visit(arg, scope, globals));
+            if (callee.unknownMember) this.quietNames--;
             this.rowArgument = undefined;
           }
         });
@@ -957,10 +1001,17 @@ export class Binder {
         const lt = this.visit(e.left, scope, globals);
         if (lt.type.kind === 'option' && lt.type.members.length > 0) {
           const want = e.member.name.trim().toUpperCase();
-          // A blank option member is addressed by its ordinal: OptionString " ,G/L Account,Item,,..." → Type::"3"
-          const blankOrdinal = /^\d+$/.test(want) && lt.type.members[Number(want)]?.trim() === '';
-          if (!blankOrdinal && !lt.type.members.some((m) => m.trim().toUpperCase() === want)) {
-            this.report('CAL0107', 'error', 'core', `'${e.member.name}' is not an option of ${formatType(lt.type)}.`, e.member);
+          const sys = lt.target?.kind === 'field' && lt.target.object.uri === '' ? lt.target : undefined;
+          // `Type::"3"`: C/SIDE writes option values without a name (blank members, values beyond the
+          // OptionString) as their ordinal (A9, 0.3.2). System tables differ between versions: any ordinal.
+          if (/^\d+$/.test(want) && (sys || (lt.type.members[Number(want)]?.trim() ?? '') === '')) return { type: lt.type };
+          const names = [...lt.type.members, ...(sys ? localisedSystemOptions(sys.object.id, sys.field.id) : [])];
+          if (!names.some((m) => m.trim().toUpperCase() === want)) {
+            if (sys) {
+              // System tables are not in the export and their option names depend on the language of
+              // the installation: a warning, not an error (0.3.2).
+              this.report('CAL0117', 'warning', 'core', `'${e.member.name}' is not a known option of ${sys.object.name}."${sys.field.name}" (${lt.type.members.join(',')}); option names of system tables depend on the language of the installation.`, e.member);
+            } else this.report('CAL0107', 'error', 'core', `'${e.member.name}' is not an option of ${formatType(lt.type)}.`, e.member);
           }
           return { type: lt.type };
         }
@@ -1133,7 +1184,8 @@ export class Binder {
     const checkField = (table: ObjectSymbol, n: RelName, what: string) => {
       const field = lookups(table).fields.get(n.name.toUpperCase());
       if (field) this.addRef(span(n), { kind: 'field', object: table, field });
-      else this.report('CAL0101', 'error', 'core', `'${n.name}' is not a field of Table ${table.id} "${table.name}" (${what}).`, span(n));
+      // the message quotes the source text (`Contact  No.` with two blanks), the lookup is whitespace-normalised
+      else this.report('CAL0101', 'error', 'core', `'${raw.slice(n.start, n.end).replace(/^"|"$/g, '')}' is not a field of Table ${table.id} "${table.name}" (${what}).`, span(n));
     };
     for (const t of targets) {
       if (own) for (const c of t.conditions) checkField(own, c.field, `${label} condition`);
