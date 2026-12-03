@@ -74,9 +74,11 @@ exports.run = async function run() {
   await waitFor('diagnostic cleared', () => errorsOf().length === 0);
   step('fix clears the diagnostic');
 
-  // 5. S09: calcheck tasks (check, build, rebuild) and F1 commands of UX-001 are registered
+  // 5. S09: calcheck tasks and F1 commands of UX-001 are registered. The provider offers check and
+  // build; rebuild deletes output and runs only via the F1 command after a confirmation
+  // (calWorkbench.rebuildProject below) or a tasks.json entry.
   const tasks = await vscode.tasks.fetchTasks({ type: 'calcheck' });
-  assert.deepEqual(tasks.map((x) => x.definition.command).sort(), ['build', 'check', 'rebuild']);
+  assert.deepEqual(tasks.map((x) => x.definition.command).sort(), ['build', 'check']);
   const commands = await vscode.commands.getCommands(true);
   for (const c of ['setupProject', 'openOverview', 'createSymbolPackages', 'rebuildSymbolPackages', 'showSymbolStatus', 'checkProject', 'buildProject', 'rebuildProject', 'openBuildReport', 'configureAnalyzers', 'configureRule', 'openRuleset'])
     assert.ok(commands.includes(`calWorkbench.${c}`), c);

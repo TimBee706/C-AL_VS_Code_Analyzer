@@ -107,7 +107,8 @@ Options:
   --encoding <code page>   With 'init': code page of the exports (${SUPPORTED_ENCODINGS.join(', ')}; default cp850).
   --output <file>          With 'baseline': file to write (default: analysis.baseline or ${DEFAULT_BASELINE_FILE}).
   --dry-run                With 'init': print the proposed calconfig.json without writing it.
-  --timeout <seconds>      Abort check/symbols/build/rebuild after this time (exit 4).
+  --timeout <seconds>      Abort check/symbols/build/rebuild after this time (exit 4);
+                           not accepted by watch (exit 2).
   --version, -v            Print the tool version.
   --help, -h               Show this help.
 
@@ -591,7 +592,7 @@ async function run(argv: string[]): Promise<number> {
     }
 
     mark('cache-load');
-    const cache = o.noCache ? undefined : DeclarationCache.load(o.project, loaded.config.build.directory, loaded.config.sources.encoding);
+    let cache = o.noCache ? undefined : DeclarationCache.load(o.project, loaded.config.build.directory, loaded.config.sources.encoding);
     let only: string[] | undefined;
     if (o.files) {
       if (o.command !== 'check') return toolError(o, '--files is only supported by check.', EXIT.toolError);
@@ -646,6 +647,8 @@ async function run(argv: string[]): Promise<number> {
         const kept = removeToolOwnedDirectory(o.project, dir);
         if (kept.length) log(`calcheck: kept ${kept.length} file(s) in ${dir} that were not created by C/AL Workbench: ${kept.join(', ')}`);
       }
+      // start from an empty cache in the fresh build directory, so that it is written again (0.3.4)
+      if (cache) cache = DeclarationCache.load(o.project, loaded.config.build.directory, loaded.config.sources.encoding);
     }
     const { analysis, written } = await createSymbolPackages(o.project, { loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: o.noBaseline });
     mark('cache-save');

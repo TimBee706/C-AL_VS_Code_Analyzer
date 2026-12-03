@@ -282,7 +282,7 @@ ${OP}  PROPERTIES
     expect(fa.bind!.coverage.boundProperties).toBe(2);
   });
 
-  it('page without SourceTable has no implicit Rec: Rec is not resolved (CAL9001 info since 0.3.3), no errors', async () => {
+  it('page without SourceTable has no implicit Rec: Rec is undeclared (CAL0116 warning; 0.3.4: no record can be implicit), no errors', async () => {
     const page = `OBJECT Page 50012 P
 {
 ${OP}  PROPERTIES
@@ -304,7 +304,7 @@ ${OP}  PROPERTIES
 `;
     const a = await analyzeProject({ root: project({ 'PAG50012.TXT': page }) });
     expect(diag(a, 'error')).toEqual([]);
-    expect(diag(a).filter((d) => d.startsWith('Objects/PAG50012'))).toEqual(['Objects/PAG50012.TXT:CAL9001']);
+    expect(diag(a).filter((d) => d.startsWith('Objects/PAG50012'))).toEqual(['Objects/PAG50012.TXT:CAL0116']);
   });
 
   it('report: data item names are record variables; data item triggers have an implicit record', async () => {

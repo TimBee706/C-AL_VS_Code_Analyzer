@@ -1,6 +1,6 @@
 {
   "name": "@cal-workbench/cli",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "description": "calcheck \u2014 headless C/AL Workbench CLI (no VS Code, no NAV database required).",
   "license": "MIT",
@@ -12,7 +12,7 @@
     "dist"
   ],
   "dependencies": {
-    "@cal-workbench/core": "0.3.3",
+    "@cal-workbench/core": "0.3.4",
     "picomatch": "4.0.7"
   }
 }

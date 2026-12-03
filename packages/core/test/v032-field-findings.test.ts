@@ -225,8 +225,9 @@ ${OP}  PROPERTIES
 }
 `;
     const a = await analyzeProject({ root: project({ 'TAB50140.TXT': REC_TABLE, 'FOR50163.TXT': form }) });
-    // 0.3.3: unknown names in forms are CAL9001 info again (uncertain model)
+    // 0.3.4: a name in no possible record of the form is CAL0116 again
     expect(found(a, 'FOR50163.TXT')).toEqual([
+      expect.stringMatching(/^CAL0116: 'Insert Datex' is not declared .* of Form 50163/),
       expect.stringMatching(/^CAL0101: 'SETCURRENTKEYS' is not a field, procedure or method/),
     ]);
   });

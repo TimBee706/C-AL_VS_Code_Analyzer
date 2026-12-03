@@ -728,8 +728,14 @@ export class Binder {
     // 4. implicit variables (Rec, xRec, CurrFieldNo)
     const implicit = scope.implicit.get(upper);
     if (implicit) return this.varRef(id, implicit, 'implicit');
-    // 5. implicit record of a table (fields, table procedures, record methods)
-    if (scope.implicitRecord) {
+    // 5. implicit record of a table (fields, table procedures, record methods). Outside tables an own
+    // procedure wins over a method or procedure of the implicit record of the same name (codeunit with
+    // TableNo: LOCAL PROCEDURE Reset(VAR ...) vs Rec.RESET, 0.3.4); fields still win.
+    const ownFirst =
+      this.node.type !== 'Table' &&
+      lookups(this.self).procedures.has(upper) &&
+      !(scope.implicitRecord?.table && lookups(scope.implicitRecord.table).fields.has(upper));
+    if (scope.implicitRecord && !ownFirst) {
       const r = this.recordMember(scope.implicitRecord, id, true);
       if (r === 'unknown') {
         this.coverage.unresolvedNames++;
@@ -770,7 +776,7 @@ export class Binder {
     // In a scope whose names are all known (L1, Timo's decision): a table or codeunit, no WITH on
     // a record outside the project or on a modelled system table, not quoted. Only system
     // functions missing from the model can then explain the name; those go to platform.functions.
-    if (this.safeScope(scope)) {
+    if (this.safeScope(scope) || this.absentFromPossibleRecords(upper, scope)) {
       this.report(
         'CAL0116',
         'warning',
@@ -784,6 +790,56 @@ export class Binder {
     this.coverage.unresolvedNames++;
     this.report('CAL9001', 'info', 'coverage', `'${id.name}' is not resolved by the current platform model; checks depending on it are skipped.`, id, 'heuristic');
     return { type: UNKNOWN };
+  }
+
+  /** Tables whose records may be implicit somewhere in a form, page or report (undefined: not applicable). */
+  private possibleTables?: RecordCtx[] | null;
+
+  private possibleRecords(): RecordCtx[] | undefined {
+    if (this.possibleTables !== undefined) return this.possibleTables ?? undefined;
+    const t = this.node.type;
+    let result: RecordCtx[] | null = null;
+    if (t === 'Form' || t === 'Page' || t === 'Report') {
+      const ids = new Set<number>();
+      const source = this.sourceTableId();
+      if (source !== undefined) ids.add(source);
+      if (t === 'Report') {
+        for (const el of this.node.elements) {
+          if (el.kind !== 'dataItem') continue;
+          const ref = objectRefsOf(el.properties, t)[0];
+          if (ref?.type === 'Table' && ref.id !== undefined) ids.add(ref.id);
+        }
+        // request form/page with its own SourceTable
+        for (const section of this.node.sections) {
+          if (section.kind !== 'nested') continue;
+          const props = (section.sections ?? []).filter((s) => s.kind === 'properties').flatMap((s) => s.properties ?? []);
+          const ref = objectRefsOf(props, t).find((r) => r.property.toUpperCase() === 'SOURCETABLE');
+          if (ref?.id !== undefined) ids.add(ref.id);
+        }
+      }
+      result = [...ids].map((id) => this.recordCtx({ kind: 'record', tableId: id }));
+    }
+    this.possibleTables = result;
+    return result ?? undefined;
+  }
+
+  /**
+   * Forms, pages and reports (0.3.4, Timo's decision): an unresolved name is undeclared (CAL0116) when
+   * it is certainly no field or procedure of any record that may be implicit there (source table,
+   * data items, request form table), all of them are tables of the project, and it is no record method.
+   */
+  private absentFromPossibleRecords(upper: string, scope: Scope): boolean {
+    const records = this.possibleRecords();
+    if (!records) return false;
+    if (this.implicitsIncomplete || this.self.extraction !== 'complete') return false;
+    if (RECORD_METHODS.has(upper)) return false;
+    const known = (c: RecordCtx) => c.status === 'found' && !!c.table && c.table.uri !== '';
+    const all = [...records, ...(scope.implicitRecord ? [scope.implicitRecord] : []), ...scope.withStack];
+    if (!all.every(known)) return false;
+    return all.every((c) => {
+      const l = lookups(c.table!);
+      return !l.fields.has(upper) && !l.procedures.has(upper);
+    });
   }
 
   /** Whether every name visible in `scope` is known, so an unresolved name is undeclared (CAL0116). */
@@ -902,7 +958,9 @@ export class Binder {
       // C/SIDE compiles `Cu.Proc := value` as a call with one argument (confirmed on NAV 4.0, 0.3.3):
       // the value is checked against the parameter like an assignment.
       if (p.parameters.length === 1 && !p.parameters[0].byRef) return { type: p.parameters[0].type };
-      this.report('CAL9001', 'info', 'coverage', `Assignment to procedure '${p.name}' with ${p.parameters.length} parameters: C/SIDE accepts this form only for procedures with one value parameter. Checks of this statement are skipped.`, e, 'heuristic');
+      const why =
+        p.parameters.length === 1 ? `its only parameter '${p.parameters[0].name}' is VAR` : `it has ${p.parameters.length} parameters`;
+      this.report('CAL9001', 'info', 'coverage', `Assignment to procedure '${p.name}': ${why}. C/SIDE compiles \`X.Proc := value\` as a call only for a procedure with exactly one value parameter; checks of this statement are skipped.`, e, 'heuristic');
       return undefined;
     }
     return t;
@@ -1041,7 +1099,9 @@ export class Binder {
           const sys = lt.target?.kind === 'field' && lt.target.object.uri === '' ? lt.target : undefined;
           // `Type::"3"`: C/SIDE writes option values without a name (blank members, values beyond the
           // OptionString) as their ordinal (A9, 0.3.2). System tables differ between versions: any ordinal.
-          if (/^\d+$/.test(want) && !sys) {
+          // A member named like a number (`"Rounding Factor"::"1000"` with None,1,1000,1000000) is a name first (0.3.4).
+          const namedMember = lt.type.members.some((m) => m.trim().toUpperCase() === want);
+          if (/^\d+$/.test(want) && !sys && !namedMember) {
             const n = Number(want);
             // Beyond the OptionString: C/SIDE stores the ordinal, but no named option has it (Timo's decision, 0.3.3).
             if (n >= lt.type.members.length) {
@@ -1228,7 +1288,14 @@ export class Binder {
     const span = (n: RelName) => ({ start: base + n.start, end: base + n.end });
     const own = ownTableField && this.self.extraction === 'complete' ? this.self : undefined;
     const checkField = (table: ObjectSymbol, n: RelName, what: string) => {
-      const field = lookups(table).fields.get(n.name.toUpperCase());
+      // exact source text first (`Contact  No.` with two blanks, TAB5085), then with whitespace normalised
+      // on both sides (names wrapped over lines by C/SIDE), 0.3.4
+      const exact = raw.slice(n.start, n.end).replace(/^"|"$/g, '').trim().toUpperCase();
+      const l = lookups(table);
+      const field =
+        l.fields.get(exact) ??
+        l.fields.get(n.name.toUpperCase()) ??
+        table.fields.find((f) => f.name.replace(/\s+/g, ' ').trim().toUpperCase() === n.name.toUpperCase());
       if (field) this.addRef(span(n), { kind: 'field', object: table, field });
       // the message quotes the source text (`Contact  No.` with two blanks), the lookup is whitespace-normalised
       else this.report('CAL0101', 'error', 'core', `'${raw.slice(n.start, n.end).replace(/^"|"$/g, '')}' is not a field of Table ${table.id} "${table.name}" (${what}).`, span(n));
