@@ -48,6 +48,12 @@ Ausgabe: `Datei(Zeile,Spalte): error CAL0101: Meldung` (wie der Problem-Matcher 
 Exitcodes: `0` bestanden · `1` Fehler im Code · `2` Konfiguration/I/O · `3` blockierte Aktion ·
 `4` Abbruch/Timeout.
 
+**Errors und Warnings:** Der Exitcode `1` entsteht nur durch Errors. Neue Prüfungen
+(`CAL0113`–`CAL0118`) kommen zuerst als Warning; Prüfungen, die auf einem unsicheren Modell beruhen
+(z. B. Namen in Forms, Pages und Reports, deren impliziter Record nicht sicher bekannt ist), nur als
+Info `CAL9001`. Warnings lassen das Gate nur mit `--warnings-as-errors` scheitern oder wenn sie im
+Ruleset auf `Error` gestellt sind. Details je Regel: [Core-Regeln](docs/rules/core.md).
+
 Weiterlesen:
 
 * [CLI-Referenz und Konfiguration](docs/cli.md) – alle Befehle, Optionen, JSON-Format, `calconfig.json`

@@ -145,7 +145,7 @@ ${code}
 
 
 describe('0.3.3 findings of the 0.3.2 run', () => {
-  it('forms: CloseAction in OnQueryCloseForm/Page, arguments on a receiver of unknown type, unknown names stay info', async () => {
+  it('forms: CloseAction in OnQueryCloseForm/Page, arguments on a receiver of unknown type; a name in no possible record is CAL0116 (0.3.4)', async () => {
     const f = form(
       50170,
       `    OnQueryCloseForm=BEGIN
@@ -160,8 +160,7 @@ describe('0.3.3 findings of the 0.3.2 run', () => {
 `,
     );
     const a = await analyzeProject({ root: project({ 'TAB50140.TXT': REC_TABLE, 'FOR50170.TXT': f }) });
-    expect(found(a, 'FOR50170.TXT')).toEqual([]);
-    expect(a.diagnostics.filter((d) => d.file === 'Objects/FOR50170.TXT' && d.id === 'CAL9001').map((d) => d.message.slice(0, 16))).toEqual(["'UnknownHelper' "]);
+    expect(found(a, 'FOR50170.TXT')).toEqual([expect.stringMatching(/^CAL0116: 'UnknownHelper' is not declared/)]);
   });
 
   it('forms: a probable typo is still a CAL0115 warning', async () => {

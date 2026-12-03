@@ -54,6 +54,15 @@ describe('calcheck 0.2: gate for agents', () => {
     expect(calcheck(['check', '--project', ok]).code).toBe(0);
   });
 
+  it('rebuild writes the declaration cache again (0.3.4)', () => {
+    const root = project();
+    calcheck(['check', '--project', root]);
+    const file = path.join(root, '.calbuild', 'cache', 'declarations.json');
+    expect(existsSync(file)).toBe(true);
+    calcheck(['rebuild', '--project', root]);
+    expect(existsSync(file)).toBe(true);
+  });
+
   it('--files checks only the named files and still resolves the rest of the project', () => {
     const root = project();
     expect(calcheck(['check', '--project', root]).code).toBe(1); // fills the cache

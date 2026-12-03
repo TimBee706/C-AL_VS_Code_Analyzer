@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.3.4 — Preview (03.12.2026)
+
+Testlauf von 0.3.3 am echten Navision-4.0-SP3-Projekt. Alle Tests nutzen anonymisierte Minimalbeispiele.
+
+**Falsche Meldungen behoben**
+- `CAL0118`: Ein Optionsmitglied, das wie eine Zahl heißt, ist ein Name und kein Zahlenwert
+  (`"Rounding Factor"::"1000"` bei `None,1,1000,1000000`, `"Order Rhythm"::"28"` bei `7,14,21,28`).
+  Erst wird nach dem Namen gesucht, dann der Zahlenbereich geprüft. `Kind::7` ohne Anführungszeichen
+  bleibt ein Syntaxfehler.
+- `CAL0105`: Außerhalb von Tabellen gewinnt eine eigene Prozedur gegen eine Methode oder Prozedur des
+  impliziten Records gleichen Namens (Codeunit mit `TableNo`: `LOCAL PROCEDURE Reset(VAR ...)`,
+  `GetItem(ItemNo)` neben einer Tabellenprozedur `GetItem` mit zwei Parametern). Felder des Records
+  gewinnen weiterhin. Abgeleitet aus Standardcode, in C/SIDE nicht geprüft.
+- `CalcFormula`/`TableRelation`: Ein Feldname mit zwei Leerzeichen (`FIELD(Contact  No.)`) wird jetzt
+  gefunden.
+
+**Erkennung**
+- `CAL0116` gilt wieder in Forms, Pages und Reports, aber nur wenn der Name sicher in keinem der
+  möglichen impliziten Records vorkommt: Quelltabelle, alle Datenelement-Tabellen und die Tabelle der
+  Request-Form müssen Tabellen des Exports sein, und der Name ist keine Record-Methode. Damit werden
+  `"Insert Datex"`, `"Serial Nox"` oder `CloseActionx` in einer Page ohne SourceTable wieder gemeldet.
+  Liegt ein Datenelement auf einer Systemtabelle (z. B. `Integer`) oder außerhalb des Exports, oder
+  geht es um Matrix-Records von Unterformularen, bleibt es bei der Info `CAL9001`. Das ist ein
+  bewusster Kompromiss gegen Fehlalarme (siehe docs/rules/core.md).
+
+**Meldungen und CLI**
+- `CAL9001` bei `X.Proc := Wert` nennt den Grund („its only parameter 'Object' is VAR“ bzw. die
+  Parameterzahl).
+- `calcheck rebuild` schreibt den Deklarations-Cache wieder; das nächste `check` ist nicht mehr kalt.
+- `--help` sagt, dass `watch` kein `--timeout` annimmt.
+- README: Abschnitt zu Errors, Warnings und Infos und wann sie das Gate scheitern lassen.
+
 ## 0.3.3 — Preview (26.11.2026)
 
 Testlauf von 0.3.2 am echten Navision-4.0-SP3-Projekt. Alle Tests nutzen anonymisierte Minimalbeispiele.
