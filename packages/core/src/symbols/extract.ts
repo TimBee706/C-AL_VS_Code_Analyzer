@@ -80,6 +80,8 @@ function variableSymbol(file: SourceFile, parentId: string, v: VariableDecl): Va
 
 export function procedureSymbol(file: SourceFile, objectId: string, p: ProcedureDecl): ProcedureSymbol {
   const symbolId = `${objectId}/proc:${p.name.name.toUpperCase()}`;
+  // [TryFunction] without a declared return value returns a Boolean implicitly (0.3.5)
+  const tryFunction = !p.returnType && p.attributes.some((a) => a.name.toUpperCase() === 'TRYFUNCTION');
   return {
     symbolId,
     name: p.name.name,
@@ -87,8 +89,8 @@ export function procedureSymbol(file: SourceFile, objectId: string, p: Procedure
     local: p.local,
     kind: p.kind,
     parameters: p.parameters.map((v) => variableSymbol(file, symbolId, v)),
-    returnTypeText: p.returnType?.raw,
-    returnType: p.returnType ? typeInfoFromRef(p.returnType) : undefined,
+    returnTypeText: p.returnType?.raw ?? (tryFunction ? 'Boolean' : undefined),
+    returnType: p.returnType ? typeInfoFromRef(p.returnType) : tryFunction ? { kind: 'simple', name: 'BOOLEAN' } : undefined,
     attributes: p.attributes.map((a) => a.raw),
     location: { uri: file.uri, range: file.lineMap.rangeOf(p.name.start, p.name.end) },
   };

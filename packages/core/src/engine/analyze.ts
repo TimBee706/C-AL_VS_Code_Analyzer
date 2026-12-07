@@ -165,7 +165,7 @@ function fileDiagnostic(file: SourceFile, d: { id: string; message: string; star
   };
 }
 
-/** Maximum number of CAL0006 diagnostics per file; the message of the last one says how many more. */
+/** Maximum number of CAL0006 diagnostics (lines) per file; the message of the last one says how many more. */
 const MAX_UNENCODABLE_REPORTS = 20;
 
 /** WS-007 (UTF-8 files on disk) and WS-010 (unsavable characters in editor buffers). */
@@ -190,17 +190,29 @@ function encodingDiagnostics(file: SourceFile, rawBytes: Buffer | undefined, con
   // Editor buffers (WS-010) and UTF-8 files on disk: characters the code page cannot store would be
   // lost when the file is saved or converted to the code page.
   if (file.overlay || file.encoding === 'utf8') {
+    // one finding per line, naming every character of the line (0.3.5: one per character was noise)
     const bad = findUnencodable(file.text, configured);
-    bad.slice(0, MAX_UNENCODABLE_REPORTS).forEach((u, i) => {
-      const more = i === MAX_UNENCODABLE_REPORTS - 1 && bad.length > MAX_UNENCODABLE_REPORTS ? ` (${bad.length - MAX_UNENCODABLE_REPORTS} more in this file)` : '';
+    const byLine = new Map<number, typeof bad>();
+    for (const u of bad) {
+      const line = file.lineMap.rangeOf(u.offset, u.offset).start.line;
+      const list = byLine.get(line);
+      if (list) list.push(u);
+      else byLine.set(line, [u]);
+    }
+    const lines = [...byLine.values()];
+    lines.slice(0, MAX_UNENCODABLE_REPORTS).forEach((list, i) => {
+      const chars = [...new Map(list.map((u) => [u.char, u])).values()].map((u) => `'${u.char}' (U+${u.codePoint.toString(16).toUpperCase().padStart(4, '0')})`);
+      const more = i === MAX_UNENCODABLE_REPORTS - 1 && lines.length > MAX_UNENCODABLE_REPORTS ? ` (${lines.length - MAX_UNENCODABLE_REPORTS} more line(s) in this file)` : '';
+      const what = list.length === 1 ? `${chars[0]} cannot` : `${list.length} characters of this line (${chars.join(', ')}) cannot`;
+      const last = list[list.length - 1];
       out.push(
         fileDiagnostic(file, {
           id: 'CAL0006',
           severity: 'warning',
           category: 'core',
-          message: `'${u.char}' (U+${u.codePoint.toString(16).toUpperCase().padStart(4, '0')}) cannot be saved as ${cp} (sources.encoding) and would be lost on ${file.overlay ? 'save' : `conversion to ${cp}`}${more}.`,
-          start: u.offset,
-          end: u.offset + u.char.length,
+          message: `${what} be saved as ${cp} (sources.encoding) and would be lost on ${file.overlay ? 'save' : `conversion to ${cp}`}${more}.`,
+          start: list[0].offset,
+          end: last.offset + last.char.length,
         }),
       );
     });

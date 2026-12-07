@@ -101,7 +101,7 @@ Options:
   --timings                Print the wall time per phase (cache load, parse, index, bind, cache save) to stderr.
   --warnings-as-errors     Fail the gate on warnings (rule severities stay unchanged).
   --strict-coverage        Fail the gate when coverage is partial.
-  --show-info              Also print info-level diagnostics in text output (same as --severity info).
+  --show-info              Also print info-level diagnostics (same as --severity info), text and JSON.
   --status                 With 'symbols': report package status without writing.
   --target <profile>       With 'init': NAV version of the exports (${PROFILES.map((p) => p.id).join(', ')}).
   --encoding <code page>   With 'init': code page of the exports (${SUPPORTED_ENCODINGS.join(', ')}; default cp850).
@@ -113,8 +113,10 @@ Options:
   --help, -h               Show this help.
 
 Text output: one line per finding, "<file>(<line>,<column>): <severity> <rule>: <message>",
-             then a summary. Filters (--severity, --filter, --rule) only change what is printed;
-             the exit code always reflects the whole checked scope.
+             then a summary. Filters (--severity, --filter, --rule) only change what is printed
+             (text and JSON); the exit code and the summary always reflect the whole checked scope.
+             CAL9001 is shown once per file and name, with the number of occurrences.
+Positions:   text output counts lines and columns from 1; JSON uses LSP ranges counted from 0.
 Exit codes:  0 passed · 1 errors found (gate failed) · 2 configuration/I/O/tool error ·
              3 blocked policy action · 4 cancelled/timeout.
 
@@ -122,7 +124,9 @@ calcheck is a static analyser, not the C/SIDE compiler. A passed check does not 
 the objects compile or import; report wrong findings at
 https://github.com/TimBee706/C-AL_VS_Code_Analyzer/issues`;
 
-function parseArgs(argv: string[]): Options | { error: string } | 'help' | 'version' {
+function parseArgs(rawArgv: string[]): Options | { error: string } | 'help' | 'version' {
+  // `--severity=error` is the same as `--severity error` (0.3.5)
+  const argv = rawArgv.flatMap((a) => (/^--[a-z-]+=/.test(a) ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)] : [a]));
   const o: Options = { project: process.cwd(), format: 'text', status: false, showInfo: false, rest: [], dryRun: false, noBaseline: false, noCache: false, requireConfig: false, timings: false };
   /** Values of a multi-value option: up to the next argument that starts with '--'. */
   const many = (i: number): [string[], number] => {
@@ -242,20 +246,48 @@ function outputFilter(o: Options): (d: BuildResult['diagnostics'][number]) => bo
   return (d) => d.severity !== 'hidden' && RANK[d.severity] >= min && (!glob || glob(d.file)) && (!rules || rules.has(d.id.toUpperCase()));
 }
 
-/** JSON result with the output filters applied to `diagnostics`; `summary` still covers everything. */
+/**
+ * JSON result with the output filters applied to `diagnostics`; `summary` still covers everything.
+ * Like the text output, infos are only included with --show-info or --severity info (0.3.5).
+ */
 function filteredJson(result: BuildResult, o: Options): BuildResult & { shown?: number } {
-  if (!o.severity && !o.filter?.length && !o.rules?.length) return result;
-  const keep = outputFilter({ ...o, severity: o.severity ?? 'info' });
-  const diagnostics = result.diagnostics.filter(keep);
+  const keep = outputFilter(o);
+  const diagnostics = aggregateCoverage(result.diagnostics.filter(keep));
   return { ...result, diagnostics, shown: diagnostics.length };
+}
+
+/**
+ * CAL9001 (name not resolved by the model) once per file and name: the first occurrence carries the
+ * number of occurrences (0.3.5; 14561 infos on a real NAV 2016 export). The gate is not affected.
+ */
+function aggregateCoverage<T extends BuildResult['diagnostics'][number]>(list: T[]): T[] {
+  const firstOf = new Map<string, { d: T; n: number }>();
+  const out: T[] = [];
+  for (const d of list) {
+    const name = d.id === 'CAL9001' ? /^'([^']*)'/.exec(d.message)?.[1] : undefined;
+    if (name === undefined) {
+      out.push(d);
+      continue;
+    }
+    const k = `${d.file}|${name.toUpperCase()}`;
+    const seen = firstOf.get(k);
+    if (seen) {
+      seen.n++;
+      continue;
+    }
+    const entry = { d: { ...d }, n: 1 };
+    firstOf.set(k, entry);
+    out.push(entry.d);
+  }
+  for (const { d, n } of firstOf.values()) if (n > 1) d.message += ` (${n} occurrences in this file; the first is shown)`;
+  return out;
 }
 
 function printText(result: BuildResult, o: Options): void {
   const out: string[] = [];
   const keep = outputFilter(o);
   let shown = 0;
-  for (const d of result.diagnostics) {
-    if (!keep(d)) continue;
+  for (const d of aggregateCoverage(result.diagnostics.filter(keep))) {
     shown++;
     out.push(formatTextDiagnostic(d));
   }

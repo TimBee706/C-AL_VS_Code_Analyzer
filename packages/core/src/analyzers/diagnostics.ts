@@ -73,12 +73,18 @@ export function helpUriFor(id: string): string {
   return `${HELP_BASE}#${id.toLowerCase()}`;
 }
 
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Total order, independent of the locale and of the order in which files were analysed (0.3.5). */
 export function sortDiagnostics(d: CalDiagnostic[]): CalDiagnostic[] {
   return [...d].sort(
     (a, b) =>
-      a.file.localeCompare(b.file) ||
+      cmp(a.file, b.file) ||
       a.range.start.line - b.range.start.line ||
       a.range.start.character - b.range.start.character ||
-      a.id.localeCompare(b.id),
+      cmp(a.id, b.id) ||
+      a.range.end.line - b.range.end.line ||
+      a.range.end.character - b.range.end.character ||
+      cmp(a.message, b.message),
   );
 }

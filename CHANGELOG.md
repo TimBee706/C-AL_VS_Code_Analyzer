@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.3.5 — Preview (07.12.2026)
+
+Testlauf von 0.3.4 an einem großen NAV-2016/2018-Export (9100 Objekte). Alle Tests nutzen
+anonymisierte Minimalbeispiele aus dem Testbericht.
+
+**P1: Falsche Meldungen behoben**
+- `CAL0114`: Eine Prozedur mit `[TryFunction]` ohne Rückgabewert liefert implizit Boolean
+  (`IF TryDo(Rec) THEN`).
+- `CAL0010`: Der Parser kennt `FOREACH x IN Liste DO …`, Vergleiche als Elemente von `IN [...]`
+  (`TRUE IN [a = 1, b = 2]`) und Schlüsselwörter als Membernamen (`DateTimeKind.Local`). Eine leere
+  `;`-Zeile am Ende eines VAR-Blocks wird übersprungen. Nach einem Syntaxfehler gibt es pro Anweisung
+  nur noch eine Meldung, und ein `LOCAL` mitten in einer Anweisung beendet den Trigger nicht mehr: Der
+  Rest der Prozedur wird weiter geprüft.
+- Plattformmodell: Systemoptionstypen (`CLIENTTYPE::`, `TEXTENCODING::`, `DEFAULTLAYOUT::`,
+  `REPORTFORMAT::`, `TABLECONNECTIONTYPE::`, `OBJECTTYPE::`, `TRANSACTIONTYPE::`, `SECURITYFILTER::`
+  u. a.), `DEBUGGER`, `SESSION`, `TASKSCHEDULER`, `SID`, `DELETEENCRYPTIONKEY`, die Anweisung `BREAK`
+  sowie `SETASCENDING`/`GETASCENDING` und das gequotete `Rec."SECURITYFILTERING"(…)`.
+- Deklarationen: Query-Spalten als erstes Argument von `SETRANGE`, `SETFILTER`, `GETFILTER`,
+  `COLUMNCAPTION` usw. und als Member nach `READ`; `VariableName=` von XMLport-Knoten; die Parameter
+  `Index` und `Data` von `OnControlAddIn`; Report-Datenelemente mit leerer Namensspalte heißen wie ihre
+  Tabelle (bisher blieben sie unbekannt, und Feldprüfungen in Reports fielen weg).
+- `CAL0116` nennt bei `X::Member` die Option „Systemoptionstyp“ statt nur „Systemfunktion“ und rät
+  keinen ähnlichen Namen mehr (`IsClientType`).
+
+**P2**
+- `CAL0105`: Eine eigene Prozedur mit dem Namen einer Systemfunktion oder einer Methode bzw. Prozedur
+  des impliziten Records gewinnt nur noch bei passender Argumentzahl (`LOCAL PROCEDURE Clear()` und
+  `CLEAR(Txt)`; Page-Prozedur `AutofillQtyToReceive()` ruft die gleichnamige Tabellenprozedur). Nach
+  einer falschen Argumentzahl folgen keine `CAL0106`/`CAL0108` mehr. „An integer value“.
+- `CAL0001`: `]]` in eckig geklammerten Feldnamen (`[p_tag[alpha]]{0}]`), Key-Zeilen ohne Felder
+  (`{ No ; }`) und Objektköpfe in eckigen Klammern (`OBJECT [XMLport 50000 Name ]`).
+- `CC0002`: Unqualifizierte Record-Methoden (`IF FINDFIRST THEN;`, `IF INSERT THEN;`) gelten als
+  Seiteneffekt.
+
+**P3**
+- `CAL0102`: Systemtabellen von NAV 2013–2018 per Name (`"Aggregate Permission Set"` u. a.);
+  `Table0` bekommt eine eigene Meldung.
+- `CAL0006`: eine Meldung pro Zeile statt pro Zeichen.
+- `CC0001`/`QC0001`: Markervariablen wie `"+++ ISV +++"` sind ausgenommen.
+- CLI: Die JSON-Ausgabe enthält Infos nur noch mit `--show-info` bzw. `--severity info` (wie die
+  Textausgabe; `summary` zählt weiter alles). `CAL9001` erscheint einmal pro Datei und Name mit der
+  Anzahl. Die Reihenfolge der Diagnostics ist zwischen Läufen stabil. `--severity=error` geht auch.
+  docs/cli.md nennt die Zählweise der Positionen (Text ab 1, JSON ab 0).
+- `build`: `symbols.json` wird kompakt geschrieben (ohne Einrückung).
+- Plattformmodell `baseline-0.10`: Der Cache wird einmal neu aufgebaut.
+
+**Nicht umgesetzt**
+- `init` schlägt noch keine `platform.objects` vor.
+- Eine geänderte `calconfig.json` entwertet den Ergebnis-Cache weiterhin komplett.
+
 ## 0.3.4 — Preview (03.12.2026)
 
 Testlauf von 0.3.3 am echten Navision-4.0-SP3-Projekt. Alle Tests nutzen anonymisierte Minimalbeispiele.

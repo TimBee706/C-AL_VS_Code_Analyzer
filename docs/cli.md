@@ -65,12 +65,16 @@ Source files are never modified by any command.
 | `--timings` | Print the wall time per phase (`start`, `cache-load`, `discover`, `parse`, `index`, `bind`, `cache-save`, `output`) to stderr. Output and exit code are unchanged. |
 | `--warnings-as-errors` | Fail the gate on warnings (severities stay unchanged). |
 | `--strict-coverage` | Fail the gate when coverage is partial. |
-| `--show-info` | Same as `--severity info`. |
+| `--show-info` | Same as `--severity info`. Applies to text and JSON (since 0.3.5). |
 | `--timeout <seconds>` | Abort `check`, `symbols`, `build` or `rebuild` after this time (exit 4). Not accepted by `watch` (exit 2, since 0.3.3). |
 | `--target`, `--encoding`, `--dry-run` | `init` options. |
 | `--output <file>` | `baseline`: file to write. |
 
-`--severity`, `--filter` and `--rule` only change **what is printed**. The exit code and the
+Options also accept the form `--severity=error`.
+
+`--severity`, `--filter` and `--rule` only change **what is printed**, in text and in JSON. Without
+`--show-info` or `--severity info` neither output contains infos (since 0.3.5; before, JSON always held
+them). The exit code and the
 `summary` counters always cover the whole checked scope, so a filter can never turn a failing gate
 into a passing one.
 
@@ -87,7 +91,11 @@ Profile: NAV40SP3 · Files: 5270 discovered, 5270 parsed · Objects: 5270
 Coverage: partial · ...
 ```
 
-Lines and columns are one-based. With `--format json` stdout holds one document:
+Lines and columns are **one-based** in the text output. `CAL9001` (name not resolved by the model)
+is printed once per file and name; the first occurrence says how often the name occurs in the file.
+Diagnostics are sorted by file, position, rule and message, so two runs over the same files print
+the same order. With `--format json` stdout holds one document; its ranges are **zero-based** like
+LSP ranges (add 1 for the editor's line and column):
 
 ```jsonc
 {
@@ -108,7 +116,7 @@ Lines and columns are one-based. With `--format json` stdout holds one document:
 }
 ```
 
-With output filters the JSON also contains `"shown"` (number of diagnostics after filtering). A failed
+The JSON also contains `"shown"` (number of diagnostics after filtering and after merging `CAL9001`). A failed
 gate carries `"gateReasons"`, e.g. `["3 warning(s) with warnings-as-errors"]`; the text output prints the
 same as `Gate failed: …`.
 
