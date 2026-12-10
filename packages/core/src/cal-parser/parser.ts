@@ -72,11 +72,19 @@ export class CalParser {
     return (t.kind === 'punctuation' || t.kind === 'operator') && t.value === value;
   }
 
+  /**
+   * Set after a syntax error until the next statement starts: the rest of a broken statement only
+   * produces follow-up errors that hide the cause (0.3.5, 84 of 133 CAL0010 in a real export).
+   */
+  private panic = false;
+
   private error(message: string, start: number, end: number): void {
+    if (this.panic) return;
     // avoid duplicate errors at the same position (cascades)
     const last = this.errors[this.errors.length - 1];
     if (last && last.start === start) return;
     this.errors.push({ message, start, end: Math.max(end, start) });
+    this.panic = true;
   }
 
   private expectKeyword(value: string): Token | undefined {
@@ -110,6 +118,19 @@ export class CalParser {
 
   private isIdentifierToken(t: Token): boolean {
     return t.kind === 'identifier' || t.kind === 'quotedIdentifier';
+  }
+
+  /**
+   * Name after `.` or `::`: keywords are member names there (`DateTimeKind.Local`, `Kind::Local`,
+   * DotNet members such as `.Begin` or `.End` are rare but valid), 0.3.5.
+   */
+  private memberName(): Identifier | undefined {
+    const t = this.peek();
+    if (t.kind === 'keyword' && /^[A-Za-z]+$/.test(t.text)) {
+      this.next();
+      return { kind: 'ident', name: t.text, quoted: false, start: t.start, end: t.end };
+    }
+    return this.identifier();
   }
 
   private identifier(): Identifier | undefined {
@@ -152,8 +173,11 @@ export class CalParser {
     while (this.isPunct(';')) this.next();
     while (this.isIdentifierToken(this.peek())) {
       const before = this.peek().start;
+      this.panic = false;
       vars.push(...this.parseVariableDecl(false, ';'));
       if (!this.expectPunct(';')) this.syncTo([';'], ['BEGIN', 'PROCEDURE', 'LOCAL', 'VAR']);
+      // an empty line `;` at the end of a VAR block (0.3.5, real NAV 2016 exports)
+      while (this.isPunct(';')) this.next();
       if (this.peek().start === before) break;
     }
     return vars;
@@ -352,6 +376,7 @@ export class CalParser {
     }
     this.expectPunct(';');
     const variables = this.isKeyword('VAR') ? this.parseVarBlock() : [];
+    this.panic = false;
     let body: CompoundStmt | undefined;
     if (this.isKeyword('BEGIN')) {
       body = this.parseCompound();
@@ -382,6 +407,12 @@ export class CalParser {
     const section: CodeSection = { variables: [], procedures: [], start, end: start };
     while (this.peek().kind !== 'eof') {
       const t = this.peek();
+      this.panic = false;
+      if (this.isPunct(';')) {
+        // stray empty line `;` after a VAR block (0.3.5)
+        this.next();
+        continue;
+      }
       if (this.isKeyword('VAR')) {
         section.variables.push(...this.parseVarBlock());
         continue;
@@ -425,6 +456,7 @@ export class CalParser {
   parseTrigger(): TriggerBody {
     const start = this.peek().start;
     const variables = this.isKeyword('VAR') ? this.parseVarBlock() : [];
+    this.panic = false;
     let body: CompoundStmt | undefined;
     if (this.isKeyword('BEGIN')) body = this.parseCompound();
     else {
@@ -471,7 +503,12 @@ export class CalParser {
 
   /** Start of the next declaration (PROCEDURE, LOCAL PROCEDURE, VAR, EVENT): never inside a statement. */
   private atDeclarationStart(): boolean {
-    return this.isKeyword('PROCEDURE') || this.isKeyword('LOCAL') || this.isKeyword('EVENT') || this.isKeyword('VAR');
+    return (
+      this.isKeyword('PROCEDURE') ||
+      (this.isKeyword('LOCAL') && this.isKeyword('PROCEDURE', 1)) ||
+      (this.isKeyword('EVENT') && this.isIdentifierToken(this.peek(1))) ||
+      this.isKeyword('VAR')
+    );
   }
 
   /** Position at which a missing END was already reported. */
@@ -485,6 +522,7 @@ export class CalParser {
       if (t.kind === 'keyword' && terminators.includes(t.value)) break;
       if (this.atDeclarationStart()) break;
       const before = t.start;
+      this.panic = false;
       statements.push(this.parseStatement());
       if (this.isPunct(';')) {
         this.next();
@@ -498,6 +536,7 @@ export class CalParser {
       this.syncTo([';'], terminators);
       if (this.isPunct(';')) this.next();
     }
+    this.panic = false;
     return statements;
   }
 
@@ -600,6 +639,17 @@ export class CalParser {
           break;
       }
     }
+    // FOREACH Element IN Collection DO ... (NAV 2016+). FOREACH is no reserved word in older
+    // versions, so it is a statement only in this exact shape.
+    if (t.kind === 'identifier' && t.value === 'FOREACH' && this.isIdentifierToken(this.peek(1)) && this.isKeyword('IN', 2)) {
+      this.next();
+      const variable = this.parsePostfix();
+      this.expectKeyword('IN');
+      const collection = this.parseExpression();
+      this.expectKeyword('DO');
+      const body = this.optionalStatement(['END', 'ELSE', 'UNTIL']);
+      return { kind: 'foreach', variable, collection, body, start, end: this.lastEnd };
+    }
     if (t.kind === 'identifier' && t.value === 'ASSERTERROR') {
       // test codeunits: ASSERTERROR <statement>
       this.next();
@@ -635,6 +685,7 @@ export class CalParser {
         break;
       }
       const bStart = this.peek().start;
+      this.panic = false;
       const values: Expression[] = [];
       do {
         values.push(this.parseCaseValue());
@@ -753,6 +804,18 @@ export class CalParser {
     return this.parsePostfix();
   }
 
+  /** A set element: a relational expression without a nested `IN`. */
+  private parseSetElement(): Expression {
+    let left = this.parseAdditive();
+    while (true) {
+      const t = this.peek();
+      if (!(t.kind === 'operator' && ['=', '<>', '<', '>', '<=', '>='].includes(t.value))) return left;
+      this.next();
+      const right = this.parseAdditive();
+      left = { kind: 'binary', operator: t.value, left, right, start: left.start, end: this.lastEnd };
+    }
+  }
+
   private parseSetOrPrimary(): Expression {
     if (this.isPunct('[')) {
       const start = this.next().start;
@@ -760,10 +823,11 @@ export class CalParser {
       while (!this.isPunct(']') && this.peek().kind !== 'eof') {
         const eStart = this.peek().start;
         let from: Expression | undefined;
-        if (!this.isPunct('..')) from = this.parseAdditive();
+        // elements may be any expression, also comparisons: `TRUE IN [a = 1, b = 2]` (0.3.5)
+        if (!this.isPunct('..')) from = this.parseSetElement();
         if (this.isPunct('..')) {
           this.next();
-          const to = this.isPunct(',') || this.isPunct(']') ? undefined : this.parseAdditive();
+          const to = this.isPunct(',') || this.isPunct(']') ? undefined : this.parseSetElement();
           elements.push({ kind: 'range', from, to, start: eStart, end: this.lastEnd });
         } else if (from) elements.push(from);
         if (!this.isPunct(',')) break;
@@ -783,13 +847,12 @@ export class CalParser {
       if (this.isPunct('.')) {
         this.next();
         const t = this.peek();
-        // Member names may coincide with keywords only in rare cases; accept identifiers.
-        const member = this.identifier();
+        const member = this.memberName();
         if (!member) return { kind: 'errorExpr', start: expr.start, end: t.end };
         expr = { kind: 'member', object: expr, member, start: expr.start, end: member.end };
       } else if (this.isPunct('::')) {
         this.next();
-        const member = this.identifier();
+        const member = this.memberName();
         if (!member) return { kind: 'errorExpr', start: expr.start, end: this.lastEnd };
         expr = { kind: 'scope', left: expr, member, start: expr.start, end: member.end };
       } else if (this.isPunct('(')) {

@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseExport } from '../export-parser/parser';
 import type { ExportParseResult } from '../export-parser/model';
-import { SourceFile, sha256, sourceFileFromBytes, sourceFileFromText } from '../source-model/source-file';
+import { SourceFile, releaseSourceText, sha256, sourceFileFromBytes, sourceFileFromText } from '../source-model/source-file';
 import { ConfigEncoding, detectUtf8Suspicion, findUnencodable } from '../source-model/encoding';
 import { CalDiagnostic, helpUriFor, sortDiagnostics } from '../analyzers/diagnostics';
 import { extractObjectSymbol } from '../symbols/extract';
@@ -20,12 +20,14 @@ import { runCops } from '../analyzers/cops';
 import { actionToSeverity, COP_RULE_BY_ID, copHelpUri, RuleInfo } from '../analyzers/rules';
 import { ruleCatalog } from './ruleset';
 import { CONFIG_FILE, loadConfig, LoadedConfig, locateConfigProblem } from './config';
-import { DeclarationCache, FileResult } from './decl-cache';
+import { DeclarationCache, declarationHash, FileResult } from './decl-cache';
 import { applyBaseline, loadBaseline } from './baseline';
 import { ExternalObjects } from '../platform-model/system-objects';
 
 /** Hard per-file limit (§9.2: payload sizes). Larger files are reported, not parsed. */
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
+/** A file modified less than this long ago gets no size/time stamp in the declaration cache. */
+const STAMP_SETTLE_MS = 2000;
 
 export interface FileAnalysis {
   file: SourceFile;
@@ -36,6 +38,8 @@ export interface FileAnalysis {
   diagnostics: CalDiagnostic[];
   /** File could not be fully extracted (syntax/structure errors, multiple objects, read error). */
   extractionGap: boolean;
+  /** Objects (keys, `N:type:NAME` for name lookups) the binding of this file looked up (0.3.9). */
+  deps?: string[];
   /** False when the file only contributed declarations (`check --files`): not bound, no diagnostics. */
   checked: boolean;
 }
@@ -57,6 +61,11 @@ export interface Coverage {
   filesChecked: number;
   /** Findings not reported because they are recorded in the baseline (analysis.baseline). */
   suppressedByBaseline: number;
+  /**
+   * What the counters above consist of, per counter and construct, largest first (0.3.9, B12),
+   * e.g. `"unsupportedConstructs: methods of TESTPAGE": 4300`.
+   */
+  breakdown: Record<string, number>;
 }
 
 export interface ProjectAnalysis {
@@ -70,6 +79,24 @@ export interface ProjectAnalysis {
   targetProfile: string;
   /** Rule catalogue with effective actions for this project (S06). */
   rules: RuleInfo[];
+  /** Work counters of this run (`calcheck --timings`, 0.3.6): where a cached run spends its time. */
+  stats: AnalysisStats;
+}
+
+export interface AnalysisStats {
+  filesRead: number;
+  bytesRead: number;
+  /** Files whose declarations came from the declaration cache. */
+  declarationsFromCache: number;
+  /** Files whose export text was parsed in this run. */
+  filesParsed: number;
+  /** Checked files whose diagnostics were reused from the cache (no binding). */
+  resultsReused: number;
+  filesBound: number;
+  /** Files not read because size and modification time match the declaration cache. */
+  filesUnchangedByStamp: number;
+  /** Milliseconds spent in sub-steps of the parse phase (`--timings`): reading files, hashing them, declaration-cache lookups (including restoring cached results), decoding text and parsing. */
+  ms: { read: number; hash: number; cache: number; decode: number; parse: number };
 }
 
 export interface AnalyzeOptions {
@@ -95,6 +122,19 @@ export interface AnalyzeOptions {
   declarationCache?: DeclarationCache;
   /** Ignore analysis.baseline (`--no-baseline`). */
   ignoreBaseline?: boolean;
+  /**
+   * Keep syntax trees, bindings and decoded text after the run: 'all' (default), 'overlays' (only
+   * editor buffers; language server) or 'none' (CLI). Released files can be bound again with
+   * `bindFiles` (find references).
+   */
+  retainSyntax?: 'all' | 'overlays' | 'none';
+}
+
+/** Drops the syntax tree, binding and decoded text of a file (they are rebuilt on demand). */
+function releaseSyntax(fa: FileAnalysis): void {
+  fa.parse = undefined;
+  fa.bind = undefined;
+  releaseSourceText(fa.file);
 }
 
 /**
@@ -165,7 +205,7 @@ function fileDiagnostic(file: SourceFile, d: { id: string; message: string; star
   };
 }
 
-/** Maximum number of CAL0006 diagnostics per file; the message of the last one says how many more. */
+/** Maximum number of CAL0006 diagnostics (lines) per file; the message of the last one says how many more. */
 const MAX_UNENCODABLE_REPORTS = 20;
 
 /** WS-007 (UTF-8 files on disk) and WS-010 (unsavable characters in editor buffers). */
@@ -190,17 +230,29 @@ function encodingDiagnostics(file: SourceFile, rawBytes: Buffer | undefined, con
   // Editor buffers (WS-010) and UTF-8 files on disk: characters the code page cannot store would be
   // lost when the file is saved or converted to the code page.
   if (file.overlay || file.encoding === 'utf8') {
+    // one finding per line, naming every character of the line (0.3.5: one per character was noise)
     const bad = findUnencodable(file.text, configured);
-    bad.slice(0, MAX_UNENCODABLE_REPORTS).forEach((u, i) => {
-      const more = i === MAX_UNENCODABLE_REPORTS - 1 && bad.length > MAX_UNENCODABLE_REPORTS ? ` (${bad.length - MAX_UNENCODABLE_REPORTS} more in this file)` : '';
+    const byLine = new Map<number, typeof bad>();
+    for (const u of bad) {
+      const line = file.lineMap.rangeOf(u.offset, u.offset).start.line;
+      const list = byLine.get(line);
+      if (list) list.push(u);
+      else byLine.set(line, [u]);
+    }
+    const lines = [...byLine.values()];
+    lines.slice(0, MAX_UNENCODABLE_REPORTS).forEach((list, i) => {
+      const chars = [...new Map(list.map((u) => [u.char, u])).values()].map((u) => `'${u.char}' (U+${u.codePoint.toString(16).toUpperCase().padStart(4, '0')})`);
+      const more = i === MAX_UNENCODABLE_REPORTS - 1 && lines.length > MAX_UNENCODABLE_REPORTS ? ` (${lines.length - MAX_UNENCODABLE_REPORTS} more line(s) in this file)` : '';
+      const what = list.length === 1 ? `${chars[0]} cannot` : `${list.length} characters of this line (${chars.join(', ')}) cannot`;
+      const last = list[list.length - 1];
       out.push(
         fileDiagnostic(file, {
           id: 'CAL0006',
           severity: 'warning',
           category: 'core',
-          message: `'${u.char}' (U+${u.codePoint.toString(16).toUpperCase().padStart(4, '0')}) cannot be saved as ${cp} (sources.encoding) and would be lost on ${file.overlay ? 'save' : `conversion to ${cp}`}${more}.`,
-          start: u.offset,
-          end: u.offset + u.char.length,
+          message: `${what} be saved as ${cp} (sources.encoding) and would be lost on ${file.overlay ? 'save' : `conversion to ${cp}`}${more}.`,
+          start: list[0].offset,
+          end: last.offset + last.char.length,
         }),
       );
     });
@@ -361,21 +413,55 @@ function profileDiagnostics(file: SourceFile, node: ObjectNode, profile: TargetP
   return out;
 }
 
-type Pending = FileAnalysis & { cachedObjects?: ObjectSymbol[]; reuse?: FileResult; rawBytes?: Buffer; reused?: FileResult['cov'] };
+type Pending = FileAnalysis & { cachedObjects?: ObjectSymbol[]; reuse?: FileResult; rawBytes?: Buffer; reader?: () => Buffer; reused?: FileResult['cov']; cov?: FileResult['cov']; reparse?: boolean; extracted?: ObjectSymbol; covDetail?: Record<string, number>; reusedDetail?: Record<string, number> };
 
 export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnalysis> {
   const root = path.resolve(opts.root);
   const loaded = opts.loaded ?? loadConfig(root);
   const { config } = loaded;
+  const stats: AnalysisStats = { filesRead: 0, bytesRead: 0, declarationsFromCache: 0, filesParsed: 0, resultsReused: 0, filesBound: 0, filesUnchangedByStamp: 0, ms: { read: 0, hash: 0, cache: 0, decode: 0, parse: 0 } };
+  const now = () => performance.now();
   const parseInto = (fa: FileAnalysis, rawBytes: Buffer | undefined) => {
     const file = fa.file;
-    const parse = opts.parseCache ? opts.parseCache.parse(`${PLATFORM_MODEL_VERSION}:${file.overlay ? 'utf16' : config.sources.encoding}:${file.hash}`, file.text) : parseExport(file.text);
+    stats.filesParsed++;
+    let t = now();
+    const text = file.text; // decoded on first use
+    stats.ms.decode += now() - t;
+    t = now();
+    // the parse cache holds syntax trees between runs: only for editor buffers unless everything is retained
+    const parse = opts.parseCache && (file.overlay || retain === 'all') ? opts.parseCache.parse(`${PLATFORM_MODEL_VERSION}:${file.overlay ? 'utf16' : config.sources.encoding}:${file.hash}`, text) : parseExport(text);
+    stats.ms.parse += now() - t;
     fa.parse = parse;
     fa.diagnostics = parse.diagnostics.map((pd) => fileDiagnostic(file, pd));
     fa.diagnostics.push(...encodingDiagnostics(file, rawBytes, config.sources.encoding));
     fa.extractionGap = parse.diagnostics.some((pd) => pd.severity === 'error') || parse.objects.length > 1;
   };
   const uriFor = opts.uriFor ?? ((p: string) => pathToFileURL(p).href);
+  const retain = opts.retainSyntax ?? 'all';
+  /** Size and modification time of files read in this run, recorded in the declaration cache. */
+  const stamps = new Map<string, [number, number, number]>();
+  /** Parses a file; a file skipped by its stamp is read now. False (and CAL0005) when it cannot be read. */
+  const parseFromDisk = (fa: FileAnalysis, rawBytes: Buffer | undefined, reader: (() => Buffer) | undefined): boolean => {
+    if (!rawBytes && reader) {
+      try {
+        const t = now();
+        rawBytes = reader();
+        stats.ms.read += now() - t;
+        stats.filesUnchangedByStamp--;
+        stats.filesRead++;
+        stats.bytesRead += rawBytes.length;
+      } catch (e) {
+        fa.parse = undefined;
+        fa.objects = [];
+        fa.extractionGap = true;
+        fa.diagnostics = [fileDiagnostic(fa.file, { id: 'CAL0005', message: `File could not be read: ${(e as Error).message}`, start: 0, end: 0, severity: 'error', category: 'core' })];
+        if (!files.includes(fa)) files.push(fa);
+        return false;
+      }
+    }
+    parseInto(fa, rawBytes);
+    return true;
+  };
 
   opts.onProgress?.({ phase: 'discover', done: 0, total: 0 });
   const discovered = discoverSources(root, config);
@@ -394,14 +480,40 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     const overlay = opts.overlays?.get(pathKey(d.absolutePath));
     let file: SourceFile;
     let rawBytes: Buffer | undefined;
+    let reader: (() => Buffer) | undefined;
     try {
       if (overlay) {
         file = sourceFileFromText(overlay.text, { uri: overlay.uri, path: d.absolutePath, relativePath: d.relativePath, encoding: config.sources.encoding });
       } else {
-        const size = statSync(d.absolutePath).size;
+        const st = statSync(d.absolutePath);
+        const size = st.size;
         if (size > MAX_FILE_BYTES) throw new Error(`File is larger than ${MAX_FILE_BYTES} bytes.`);
-        rawBytes = readFileSync(d.absolutePath);
-        file = sourceFileFromBytes(rawBytes, { uri: uriFor(d.absolutePath), path: d.absolutePath, relativePath: d.relativePath, encoding: config.sources.encoding });
+        const meta = { uri: uriFor(d.absolutePath), path: d.absolutePath, relativePath: d.relativePath, encoding: config.sources.encoding };
+        // Same size, modification and change time (ctime: set by the file system on every write, also
+        // when a tool resets the modification time; 0.3.9, B4) as in the last run: the cached hash
+        // stands for the content
+        // and the file is not read at all (R1 of the 0.3.7 run). Read on demand if it must be parsed.
+        const stamped = opts.declarationCache?.hashByStamp(d.relativePath, size, st.mtimeMs, st.ctimeMs, meta.uri);
+        if (stamped) {
+          stats.filesUnchangedByStamp++;
+          const abs = d.absolutePath;
+          let bytes: Buffer | undefined;
+          reader = () => (bytes ??= readFileSync(abs));
+          file = sourceFileFromBytes(reader, meta, stamped, size);
+        } else {
+          let t = now();
+          rawBytes = readFileSync(d.absolutePath);
+          stats.ms.read += now() - t;
+          stats.filesRead++;
+          stats.bytesRead += rawBytes.length;
+          t = now();
+          const hash = sha256(rawBytes);
+          stats.ms.hash += now() - t;
+          // text, line map and encoding detection are lazy: a cache hit never decodes the file
+          file = sourceFileFromBytes(rawBytes, meta, hash);
+          // a file changed within the last seconds may change again within the same time stamp
+          if (Date.now() - st.mtimeMs > STAMP_SETTLE_MS) stamps.set(d.relativePath, [size, st.mtimeMs, st.ctimeMs]);
+        }
       }
     } catch (e) {
       const empty = sourceFileFromText('', { uri: uriFor(d.absolutePath), path: d.absolutePath, relativePath: d.relativePath });
@@ -415,16 +527,27 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
       continue;
     }
     if (!overlay && opts.declarationCache) {
+      const t = now();
       const hit = opts.declarationCache.get(d.relativePath, file.hash, file.uri);
+      stats.ms.cache += now() - t;
       // unchanged file: declarations from the cache; a checked file may also reuse its last result
       if (hit && (!checked || hit.result)) {
-        files.push({ file, objects: [], cachedObjects: hit.objects, diagnostics: [], extractionGap: hit.extractionGap, checked, reuse: checked ? hit.result : undefined, rawBytes } as Pending);
+        stats.declarationsFromCache++;
+        files.push({ file, objects: [], cachedObjects: hit.objects, diagnostics: [], extractionGap: hit.extractionGap, checked, reuse: checked ? hit.result : undefined, rawBytes, reader } as Pending);
         continue;
       }
     }
     const fa: FileAnalysis = { file, objects: [], diagnostics: [], extractionGap: false, checked };
-    parseInto(fa, rawBytes);
+    if (!parseFromDisk(fa, rawBytes, reader)) continue;
     files.push(fa);
+    // CLI and language server (retainSyntax 'none'/'overlays'): take the declarations now and drop the syntax tree; the file is
+    // parsed again right before it is bound (0.3.9, B3: a cold run of 250 MB needed > 3 GB heap)
+    if (retain !== 'all' && !fa.file.overlay && fa.parse && fa.parse.objects.length === 1) {
+      (fa as Pending).extracted = extractObjectSymbol(fa.file, fa.parse.objects[0], fa.extractionGap);
+      fa.parse = undefined;
+      releaseSourceText(fa.file);
+      (fa as Pending).reparse = true;
+    }
   }
   opts.onProgress?.({ phase: 'parse', done: total, total });
 
@@ -446,6 +569,14 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
       opts.declarationCache?.set(fa.file.relativePath, { sha256: fa.file.hash, objects: cached, extractionGap: fa.extractionGap, parseErrors: false }, fa.file.uri);
       continue;
     }
+    const extracted = (fa as Pending).extracted;
+    if (extracted) {
+      delete (fa as Pending).extracted;
+      fa.objects.push(extracted);
+      index.add(extracted);
+      opts.declarationCache?.set(fa.file.relativePath, { sha256: fa.file.hash, objects: [extracted], extractionGap: fa.extractionGap, parseErrors: false }, fa.file.uri);
+      continue;
+    }
     if (!fa.parse || fa.parse.objects.length !== 1) {
       if (fa.parse && !fa.file.overlay) opts.declarationCache?.set(fa.file.relativePath, { sha256: fa.file.hash, objects: [], extractionGap: fa.extractionGap, parseErrors: true }, fa.file.uri);
       continue;
@@ -457,9 +588,27 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     if (!fa.file.overlay) opts.declarationCache?.set(fa.file.relativePath, { sha256: fa.file.hash, objects: [sym], extractionGap: fa.extractionGap, parseErrors: false }, fa.file.uri);
   }
   opts.onProgress?.({ phase: 'index', done: index.size, total });
+  if (opts.declarationCache) for (const fa of files) {
+    const st = stamps.get(fa.file.relativePath);
+    if (st && !fa.file.overlay) opts.declarationCache.setStamp(fa.file.relativePath, fa.file.hash, st);
+  }
 
-  // Result reuse (CLI cache): a checked, unchanged file keeps its last diagnostics while no
-  // declaration of the project and no setting changed (bodies of other files may change).
+  // Result reuse (CLI cache): a checked, unchanged file keeps its last diagnostics while no setting
+  // changed and none of the declarations its binding looked up changed (0.3.9, B2; before: any
+  // declaration of the project).
+  const fileOf = new Map<ObjectSymbol, FileAnalysis>();
+  for (const fa of files) for (const o of fa.objects) fileOf.set(o, fa);
+  const objHash = new Map<ObjectSymbol, string>();
+  const hashOf = (o: ObjectSymbol): string => {
+    let h = objHash.get(o);
+    if (h === undefined) {
+      const fa = fileOf.get(o);
+      h = (fa && !fa.file.overlay && fa.objects.length === 1 ? opts.declarationCache?.declHash(fa.file.relativePath) : undefined) ?? declarationHash([o], fa?.extractionGap ?? false);
+      objHash.set(o, h);
+    }
+    return h;
+  };
+  const depHash = (deps: string[]): string => sha256(deps.map((d) => `${d}=${index.dependencyState(d, hashOf)}`).join('\n'));
   const dupUris = new Set([...index.duplicates.values()].flatMap((d) => d.map((o) => o.uri)));
   const sig = opts.declarationCache
     ? sha256(
@@ -467,7 +616,6 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
           loaded.hash,
           loaded.ruleset?.rawText ?? null,
           loaded.profileConfirmed,
-          files.map((f) => [f.file.relativePath, opts.declarationCache!.declHash(f.file.relativePath) ?? f.file.hash]),
         ]),
       )
     : undefined;
@@ -475,15 +623,20 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     const reuse = fa.reuse;
     delete fa.reuse;
     const rawBytes = fa.rawBytes;
+    const reader = fa.reader;
     delete fa.rawBytes;
+    delete fa.reader;
     if (!reuse) continue;
-    if (reuse.sig === sig && !dupUris.has(fa.file.uri)) {
+    if (reuse.sig === sig && reuse.deps && reuse.depHash === depHash(reuse.deps) && !dupUris.has(fa.file.uri)) {
       fa.diagnostics = reuse.diagnostics;
       fa.reused = reuse.cov;
+      fa.reusedDetail = reuse.detail ?? {};
+      fa.deps = reuse.deps;
+      stats.resultsReused++;
     } else {
       // declarations come from the cache (same content); parse now for binding
       const ex = fa.extractionGap;
-      parseInto(fa, rawBytes);
+      if (!parseFromDisk(fa, rawBytes, reader)) continue;
       fa.extractionGap = ex || fa.extractionGap;
     }
   }
@@ -509,53 +662,77 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     }
   }
 
-  // target profile gates (LNG-012, LNG-014): only with a confirmed profile
+  // target profile gates (LNG-012, LNG-014): only with a confirmed profile (checked in the bind loop)
   const profile = loaded.profileConfirmed && loaded.config.target.version ? findProfile(loaded.config.target.version) : undefined;
-  if (profile) {
-    for (const fa of files) {
-      if (fa.objects.length !== 1 || !fa.checked || !fa.parse) continue;
-      await slice();
-      fa.diagnostics.push(...profileDiagnostics(fa.file, fa.parse.objects[0], profile));
-    }
-  }
 
-  // bind
-  let bound = 0;
-  for (const fa of files) {
-    checkCancelled(opts.signal);
-    if (fa.objects.length !== 1 || !fa.checked || !fa.parse) continue;
-    const sym = fa.objects[0];
-    if (index.get(sym.type, sym.id) !== sym) continue; // duplicate: not bound
-    if (bound % 50 === 0) opts.onProgress?.({ phase: 'bind', done: bound, total: index.size });
-    await slice();
-    const binder = new Binder(fa.file, fa.parse!.objects[0], sym, index);
-    fa.bind = binder.bind();
-    fa.diagnostics.push(...fa.bind.diagnostics);
-    bound++;
-  }
-  opts.onProgress?.({ phase: 'bind', done: bound, total: index.size });
-
-  // optional cops and effective rule actions (S06, ANA-005/ANA-007)
+  // bind, optional cops and per-file coverage (S06, ANA-005/ANA-007). Syntax trees, bindings and
+  // decoded text of files nobody needs afterwards are released right away (0.3.9, B3: peak memory).
   const rules = ruleCatalog(config.analysis, loaded.ruleset);
   const ruleById = new Map(rules.map((r) => [r.id.toUpperCase(), r]));
   const activeCops = new Set(rules.filter((r) => r.analyzer !== 'core' && r.effectiveAction !== 'None').map((r) => r.id));
-  for (let i = 0; i < files.length; i++) {
-    const fa = files[i];
-    if (activeCops.size) {
-      if (i % 50 === 0) checkCancelled(opts.signal);
-      await slice();
+  const computeCov = (fa: FileAnalysis): FileResult['cov'] => {
+    const c: FileResult['cov'] = [0, 0, 0, 0];
+    if (fa.parse) c[0] += fa.parse.structuralOnlySections + fa.parse.payloadSections + fa.parse.unanalysedProperties - (fa.bind?.coverage.boundProperties ?? 0);
+    if (fa.bind) {
+      c[0] += fa.bind.coverage.unsupportedConstructs;
+      c[1] += fa.bind.coverage.missingExternalMetadata;
+      c[2] += fa.bind.coverage.unresolvedStaticReferences;
+      c[3] += fa.bind.coverage.unresolvedNames;
     }
-    if (activeCops.size && fa.bind && fa.parse) {
-      for (const f of runCops(fa.file.text, fa.parse.objects[0], activeCops)) {
-        const rule = COP_RULE_BY_ID.get(f.id)!;
-        const d = fileDiagnostic(fa.file, { id: f.id, message: f.message, start: f.start, end: f.end, severity: 'info', category: rule.category });
-        d.confidence = rule.confidence;
-        d.helpUri = copHelpUri(f.id);
-        fa.diagnostics.push(d);
+    return c;
+  };
+  const computeDetail = (fa: FileAnalysis): Record<string, number> => {
+    const d: Record<string, number> = { ...(fa.bind?.coverage.breakdown ?? {}) };
+    if (fa.parse) {
+      const n = fa.parse.structuralOnlySections + fa.parse.payloadSections + fa.parse.unanalysedProperties - (fa.bind?.coverage.boundProperties ?? 0);
+      if (n) d['unsupportedConstructs: properties and sections kept structurally (not analysed)'] = n;
+    }
+    return d;
+  };
+  let bound = 0;
+  for (const fa of files as Pending[]) {
+    checkCancelled(opts.signal);
+    const sym = fa.objects[0];
+    if (fa.reparse && fa.checked && fa.objects.length === 1) {
+      const t = now();
+      fa.parse = parseExport(fa.file.text);
+      stats.ms.parse += now() - t;
+    }
+    delete fa.reparse;
+    if (profile && fa.objects.length === 1 && fa.checked && fa.parse) fa.diagnostics.push(...profileDiagnostics(fa.file, fa.parse.objects[0], profile));
+    if (fa.objects.length === 1 && fa.checked && fa.parse && index.get(sym.type, sym.id) === sym) {
+      if (bound % 50 === 0) opts.onProgress?.({ phase: 'bind', done: bound, total: index.size });
+      await slice();
+      // record which objects the binding looks up: the result stays valid while they are unchanged (B2)
+      index.tracker = new Set();
+      const binder = new Binder(fa.file, fa.parse.objects[0], sym, index);
+      try {
+        fa.bind = binder.bind();
+      } finally {
+        fa.deps = [...index.tracker].sort();
+        index.tracker = undefined;
+      }
+      stats.filesBound++;
+      fa.diagnostics.push(...fa.bind.diagnostics);
+      bound++;
+      if (activeCops.size) {
+        for (const f of runCops(fa.file.text, fa.parse.objects[0], activeCops)) {
+          const rule = COP_RULE_BY_ID.get(f.id)!;
+          const d = fileDiagnostic(fa.file, { id: f.id, message: f.message, start: f.start, end: f.end, severity: 'info', category: rule.category });
+          d.confidence = rule.confidence;
+          d.helpUri = copHelpUri(f.id);
+          fa.diagnostics.push(d);
+        }
       }
     }
-    if (!(fa as Pending).reused) fa.diagnostics = applyRuleActions(fa.diagnostics, ruleById);
+    if (!fa.reused) {
+      fa.cov = computeCov(fa);
+      fa.covDetail = computeDetail(fa);
+    }
+    if (retain === 'none' || (retain === 'overlays' && !fa.file.overlay)) releaseSyntax(fa);
   }
+  opts.onProgress?.({ phase: 'bind', done: bound, total: index.size });
+  for (const fa of files) if (!(fa as Pending).reused) fa.diagnostics = applyRuleActions(fa.diagnostics, ruleById);
 
   const coverage: Coverage = {
     status: 'complete-for-supported-scope',
@@ -570,20 +747,10 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     profileConfirmed: loaded.profileConfirmed,
     filesChecked: files.filter((f) => f.checked).length,
     suppressedByBaseline: 0,
+    breakdown: {},
   };
-  const fileCov = (fa: FileAnalysis): FileResult['cov'] => {
-    const reused = (fa as Pending).reused;
-    if (reused) return reused;
-    const c: FileResult['cov'] = [0, 0, 0, 0];
-    if (fa.parse) c[0] += fa.parse.structuralOnlySections + fa.parse.payloadSections + fa.parse.unanalysedProperties - (fa.bind?.coverage.boundProperties ?? 0);
-    if (fa.bind) {
-      c[0] += fa.bind.coverage.unsupportedConstructs;
-      c[1] += fa.bind.coverage.missingExternalMetadata;
-      c[2] += fa.bind.coverage.unresolvedStaticReferences;
-      c[3] += fa.bind.coverage.unresolvedNames;
-    }
-    return c;
-  };
+  const fileDetail = (fa: FileAnalysis): Record<string, number> => (fa as Pending).reusedDetail ?? (fa as Pending).covDetail ?? {};
+  const fileCov = (fa: FileAnalysis): FileResult['cov'] => (fa as Pending).reused ?? (fa as Pending).cov ?? [0, 0, 0, 0];
   for (const fa of files) {
     if (!fa.checked) continue;
     const c = fileCov(fa);
@@ -591,7 +758,9 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     coverage.missingExternalMetadata += c[1];
     coverage.unresolvedStaticReferences += c[2];
     coverage.unresolvedNames += c[3];
+    for (const [k, v] of Object.entries(fileDetail(fa))) coverage.breakdown[k] = (coverage.breakdown[k] ?? 0) + v;
   }
+  coverage.breakdown = Object.fromEntries(Object.entries(coverage.breakdown).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)));
   if (
     coverage.extractionGaps > 0 ||
     coverage.unsupportedConstructs > 0 ||
@@ -619,7 +788,8 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   if (opts.declarationCache && sig) {
     for (const fa of files) {
       if (!fa.checked || fa.file.overlay || dupUris.has(fa.file.uri) || (fa as Pending).reused) continue;
-      opts.declarationCache.setResult(fa.file.relativePath, { sig, diagnostics: fa.diagnostics, cov: fileCov(fa) });
+      const deps = fa.deps ?? [];
+      opts.declarationCache.setResult(fa.file.relativePath, { sig, diagnostics: fa.diagnostics, cov: fileCov(fa), detail: fileDetail(fa), deps, depHash: depHash(deps) });
     }
   }
   let diagnostics = sortDiagnostics([...configDiagnostics(root, loaded, uriFor), ...rulesetDiagnostics(loaded, uriFor), ...files.flatMap((f) => f.diagnostics)]);
@@ -634,5 +804,5 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     }
   }
   opts.parseCache?.prune();
-  return { root, loaded, files, index, diagnostics, coverage, snapshotId, targetProfile, rules };
+  return { root, loaded, files, index, diagnostics, coverage, snapshotId, targetProfile, rules, stats };
 }

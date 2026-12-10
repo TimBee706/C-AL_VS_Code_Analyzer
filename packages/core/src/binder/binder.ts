@@ -18,12 +18,16 @@ import { parseStandaloneExpression } from '../cal-parser/parser';
 import { helpUriFor } from '../analyzers/diagnostics';
 import {
   CODEUNIT_METHODS,
+  GLOBAL_FUNCTION_ARITY,
   GLOBAL_FUNCTIONS,
   OBJECT_NAMESPACES,
   OBJECT_VARIABLE_METHODS,
+  QUERY_COLUMN_METHODS,
   RECORD_METHOD_ARITY,
+  SIMPLE_TYPE_METHODS,
   RECORD_FIELD_ARGUMENTS,
   RECORD_METHODS,
+  SYSTEM_OPTION_TYPES,
 } from '../platform-model/builtins';
 import { SYSTEM_TABLE_MIN_ID } from '../platform-model/system-objects';
 import { localisedSystemOptions, systemTableSymbol } from '../platform-model/system-table-fields';
@@ -53,6 +57,8 @@ export interface BindCoverage {
   unresolvedStaticReferences: number;
   /** Expression properties (SourceExpr) that were parsed and bound (subtracted from the parser count). */
   boundProperties: number;
+  /** Counts per counter and construct, e.g. `unsupportedConstructs: methods of DIALOG` (0.3.9, B12). */
+  breakdown: Record<string, number>;
 }
 
 /** A procedure or trigger body with the names visible in it (S08: completion, signature help). */
@@ -101,6 +107,8 @@ interface Typed {
   noValue?: string;
   /** The expression is a member that does not exist on its record (already reported). */
   unknownMember?: boolean;
+  /** A method of a query variable whose first argument is a column name (Qry.SETRANGE(Code, ...)). */
+  queryColumnMethod?: { query?: ObjectSymbol };
 }
 
 const UNKNOWN: TypeInfo = { kind: 'unknown' };
@@ -124,6 +132,8 @@ const TRIGGER_PARAMETERS = new Map<string, [string, string][]>([
   ['ONNEWRECORD', [['BelowxRec', 'BOOLEAN']]],
   ['ONQUERYCLOSEPAGE', [['CloseAction', 'ACTION']]],
   ['ONQUERYCLOSEFORM', [['CloseAction', 'ACTION']]],
+  // control add-in events of page fields (NAV 2013+), 0.3.5
+  ['ONCONTROLADDIN', [['Index', 'INTEGER'], ['Data', 'TEXT']]],
 ]);
 
 /** System option type of FORM.RUNMODAL / PAGE.RUNMODAL results (`ACTION::LookupOK`). */
@@ -155,7 +165,14 @@ export class Binder {
   private readonly references: Reference[] = [];
   private readonly scopes: CodeScope[] = [];
   private readonly diagnostics: CalDiagnostic[] = [];
-  private readonly coverage: BindCoverage = { unresolvedNames: 0, unsupportedConstructs: 0, missingExternalMetadata: 0, unresolvedStaticReferences: 0, boundProperties: 0 };
+  private readonly coverage: BindCoverage = { unresolvedNames: 0, unsupportedConstructs: 0, missingExternalMetadata: 0, unresolvedStaticReferences: 0, boundProperties: 0, breakdown: {} };
+
+  /** Counts a coverage gap with the construct behind it (labels name platform constructs only). */
+  private gap(counter: 'unresolvedNames' | 'unsupportedConstructs' | 'missingExternalMetadata' | 'unresolvedStaticReferences', construct: string): void {
+    this.coverage[counter]++;
+    const key = `${counter}: ${construct}`;
+    this.coverage.breakdown[key] = (this.coverage.breakdown[key] ?? 0) + 1;
+  }
   private readonly self: ObjectSymbol;
 
   constructor(
@@ -203,7 +220,7 @@ export class Binder {
 
     for (const section of this.node.sections) {
       if (section.semanticSupport === 'structural-only') {
-        this.coverage.unsupportedConstructs++;
+        this.gap('unsupportedConstructs', `section ${section.name} (structure only)`);
         this.report('CAL9002', 'info', 'coverage', `Section ${section.name} is preserved but not analysed semantically in this release.`, section.nameSpan);
         continue;
       }
@@ -216,9 +233,11 @@ export class Binder {
         for (const prop of section.properties ?? []) this.bindTriggerProperty(prop, objectRecord, globals);
       }
       if (section.kind === 'nested') {
-        // REQUESTPAGE / REQUESTFORM properties (OnOpenPage, OnInit, ...): no record context
+        // REQUESTPAGE / REQUESTFORM properties (OnOpenPage, OnInit, ...): the record of the request
+        // page's SourceTable, if any (0.3.9, B11)
+        const requestRecord = this.requestRecordCtx();
         for (const inner of section.sections ?? []) {
-          if (inner.kind === 'properties') for (const prop of inner.properties ?? []) this.bindTriggerProperty(prop, undefined, globals);
+          if (inner.kind === 'properties') for (const prop of inner.properties ?? []) this.bindTriggerProperty(prop, requestRecord, globals);
         }
       }
       if (section.kind === 'fields') {
@@ -255,6 +274,13 @@ export class Binder {
   private rowArgument?: Expression;
   /** > 0 while binding arguments of an unknown method: undeclared names are not reported. */
   private quietNames = 0;
+  /**
+   * Names already reported as missing members (CAL0101) in the current procedure or trigger: the
+   * same name unqualified (`Cmp2."Missing Fld" := "Missing Fld"`) is not reported again (0.3.6).
+   */
+  private missingMembers = new Set<string>();
+  /** The left side of `X::Member` being resolved (message of CAL0116). */
+  private scopeLeft?: Expression;
 
   private implicitVar(name: string, type: TypeInfo, typeText: string, location = this.self.location): VariableSymbol {
     return { symbolId: `${this.self.symbolId}/implicit:${name}`, name, typeText, type, location };
@@ -282,6 +308,14 @@ export class Binder {
       Dataport: ['CurrDataport', 'CurrFile'],
     };
     for (const name of runtime[t] ?? []) add(this.implicitVar(name, { kind: 'simple', name: name.toUpperCase() }, name));
+    // query columns and filters are values in the query's own code (0.3.6)
+    if (t === 'Query') {
+      for (const el of this.node.elements) {
+        if (el.kind === 'dataItem' || !el.name?.trim()) continue;
+        const loc = el.nameSpan ? { uri: this.file.uri, range: this.range(el.nameSpan) } : this.self.location;
+        if (!m.has(el.name.toUpperCase())) add(this.implicitVar(el.name, UNKNOWN, 'Query column', loc));
+      }
+    }
     // data items / XMLport table nodes are record variables of the object
     for (const el of this.node.elements) {
       const name = this.dataItemVariableName(el);
@@ -291,7 +325,15 @@ export class Binder {
       }
       const ref = objectRefsOf(el.properties, t)[0];
       const loc = el.nameSpan ? { uri: this.file.uri, range: this.range(el.nameSpan) } : this.self.location;
-      if (ref?.type === 'Table' && ref.id !== undefined) add(this.implicitVar(name, { kind: 'record', tableId: ref.id }, `Record ${ref.id}`, loc));
+      if (ref?.type === 'Table' && ref.id !== undefined) {
+        add(this.implicitVar(name, { kind: 'record', tableId: ref.id }, `Record ${ref.id}`, loc));
+        // XMLport table node without VariableName: C/SIDE names the record variable after the table
+        // (0.3.9, B10); the node name stays usable as before
+        if (el.kind === 'xmlNode' && !el.properties.some((p) => p.name.toUpperCase() === 'VARIABLENAME')) {
+          const tableName = this.index.get('Table', ref.id)?.name ?? systemTableSymbol(ref.id, undefined)?.name;
+          if (tableName && !m.has(tableName.toUpperCase())) add(this.implicitVar(tableName, { kind: 'record', tableId: ref.id }, `Record ${ref.id}`, loc));
+        }
+      }
       else if (t === 'XMLport' && /^(Element|Attribute) Text$/i.test(el.elementType)) add(this.implicitVar(name, { kind: 'simple', name: 'TEXT' }, 'Text', loc));
     }
     return m;
@@ -318,14 +360,16 @@ export class Binder {
       // NAME= (RDLC/page datasets), DataItemVarName= (classic reports and dataports, N2)
       const explicit = el.properties.find((p) => p.name.toUpperCase() === 'NAME' || p.name.toUpperCase() === 'DATAITEMVARNAME');
       if (explicit) return explicit.value;
-      if (el.section === 'DATASET') return el.name;
+      // NAV 2013+ writes the name column empty when the data item is named like its table (0.3.5)
+      if (el.section === 'DATASET' && el.name?.trim()) return el.name;
       // classic data items default to the name of their table
       const ref = objectRefsOf(el.properties, this.node.type)[0];
       const table = ref?.id !== undefined ? this.index.get('Table', ref.id) : undefined;
       // Data items on system tables (Integer, Date, ...) are named after the system table (E04c, 0.3.2)
       return table?.name ?? (ref?.id !== undefined ? systemTableSymbol(ref.id, undefined)?.name : undefined);
     }
-    if (el.kind === 'xmlNode') return el.name;
+    // VariableName= renames the record or text variable of an XMLport node (0.3.5)
+    if (el.kind === 'xmlNode') return el.properties.find((p) => p.name.toUpperCase() === 'VARIABLENAME')?.value || el.name;
     return undefined;
   }
 
@@ -341,6 +385,25 @@ export class Binder {
     return undefined;
   }
 
+  private requestRecord?: RecordCtx | null;
+
+  /** Record of a report's request page with its own SourceTable (B11). */
+  private requestRecordCtx(): RecordCtx | undefined {
+    if (this.requestRecord === undefined) {
+      this.requestRecord = null;
+      for (const section of this.node.sections) {
+        if (section.kind !== 'nested') continue;
+        const props = (section.sections ?? []).filter((s) => s.kind === 'properties').flatMap((s) => s.properties ?? []);
+        const ref = objectRefsOf(props, this.node.type).find((r) => r.property.toUpperCase() === 'SOURCETABLE');
+        if (ref?.id !== undefined) {
+          this.requestRecord = this.recordCtx({ kind: 'record', tableId: ref.id });
+          break;
+        }
+      }
+    }
+    return this.requestRecord ?? undefined;
+  }
+
   /** Record context of an element's triggers and SourceExpr. */
   private elementRecordCtx(i: number, objectRecord: RecordCtx | undefined): RecordCtx | undefined {
     const els = this.node.elements;
@@ -348,7 +411,8 @@ export class Binder {
     const t = this.node.type;
     if (t === 'Page' || t === 'Form') return el.kind === 'requestControl' ? undefined : objectRecord;
     if (t !== 'Report' && t !== 'Dataport') return undefined;
-    if (el.kind === 'requestControl' || el.kind === 'label') return undefined;
+    if (el.kind === 'requestControl') return this.requestRecordCtx();
+    if (el.kind === 'label') return undefined;
     // own data item, or the nearest enclosing one before it
     for (let j = i; j >= 0; j--) {
       const d = els[j];
@@ -385,16 +449,21 @@ export class Binder {
     }
     const external = id !== undefined ? this.index.external.byId(type, id) : name ? this.index.external.byName(type, name) : undefined;
     if (external) {
-      this.coverage.missingExternalMetadata++;
+      this.gap('missingExternalMetadata', 'object outside the export (system table or platform.objects)');
       return;
     }
-    this.coverage.unresolvedStaticReferences++;
+    this.gap('unresolvedStaticReferences', `${type} not in the export`);
+    if (id === 0) {
+      // `TableRelation=Table0`: C/SIDE writes this for a relation whose table was deleted (0.3.5)
+      this.report('CAL0102', 'warning', 'core', `${type} 0${context} cannot exist: object ids start at 1. The reference points to a deleted or never selected object; remove it or select the intended ${type.toLowerCase()}.`, span);
+      return;
+    }
     const same = id === undefined && name ? this.index.namesakes(type, name) : [];
     if (same.length > 1) {
       this.report('CAL0112', 'error', 'core', `${type} "${name}"${context} is ambiguous: ${same.length} objects have this name (${same.map((o) => o.id).join(', ')}).`, span);
       return;
     }
-    const dups = id !== undefined ? this.index.duplicates.get(objectKey(type, id)) : undefined;
+    const dups = id !== undefined ? this.index.duplicatesOf(type, id) : undefined;
     if (dups) {
       // The object is in the export more than once (CAL0004): name the cause instead of "not part of the analysed files"
       this.report('CAL0102', 'warning', 'core', `${type} ${id}${context} has a duplicate object id (${dups.map((o) => o.relativePath).join(', ')}) and cannot be resolved until one copy is removed.`, span);
@@ -453,6 +522,7 @@ export class Binder {
   }
 
   private newScope(tableCtx: RecordCtx | undefined): Scope {
+    this.missingMembers = new Set();
     const implicit = new Map<string, VariableSymbol>(this.objectImplicits);
     if (this.node.type === 'Table') {
       const loc = this.self.location;
@@ -574,6 +644,11 @@ export class Binder {
         expr(s.to);
         this.bindStatement(s.body, scope, globals);
         break;
+      case 'foreach':
+        expr(s.variable);
+        expr(s.collection);
+        this.bindStatement(s.body, scope, globals);
+        break;
       case 'with': {
         const t = this.visit(s.record, scope, globals);
         if (t.type.kind === 'record') {
@@ -649,7 +724,8 @@ export class Binder {
       }
       return { type: proc.returnType ?? UNKNOWN, target };
     }
-    if (!id.quoted && RECORD_METHODS.has(upper)) {
+    // Qualified methods may be written quoted: Rec."SECURITYFILTERING"(...) in NAV 2015+ exports (0.3.5)
+    if ((!id.quoted || !implicit) && RECORD_METHODS.has(upper)) {
       // Unqualified inside WITH or table code: a variable of the same name wins over a record method,
       // but the record method wins over an own procedure of the same name (WITH Rec DO SETFILTER(...)).
       if (implicit && this.hasOuterName(upper, false)) return undefined;
@@ -711,7 +787,7 @@ export class Binder {
     for (let i = scope.withStack.length - 1; i >= 0; i--) {
       const r = this.recordMember(scope.withStack[i], id, true);
       if (r === 'unknown') {
-        this.coverage.unresolvedNames++;
+        this.gap('unresolvedNames', 'name inside WITH on a record without metadata');
         return { type: UNKNOWN };
       }
       if (r) return r;
@@ -738,7 +814,7 @@ export class Binder {
     if (scope.implicitRecord && !ownFirst) {
       const r = this.recordMember(scope.implicitRecord, id, true);
       if (r === 'unknown') {
-        this.coverage.unresolvedNames++;
+        this.gap('unresolvedNames', 'name of an implicit record without metadata');
         return { type: UNKNOWN };
       }
       if (r) return r;
@@ -756,6 +832,12 @@ export class Binder {
       this.addRef(id, target);
       return { type: { kind: 'simple', name: upper }, target };
     }
+    // 7b. query triggers and procedures: SETFILTER(Column, ...) and the other query methods unqualified (0.3.6)
+    if (!id.quoted && this.node.type === 'Query' && OBJECT_VARIABLE_METHODS.Query.has(upper)) {
+      const target: SymbolTarget = { kind: 'builtin', name: upper, receiver: 'Query' };
+      this.addRef(id, target);
+      return { type: UNKNOWN, target, queryColumnMethod: { query: this.self } };
+    }
     // 8. system functions
     if (!id.quoted && (GLOBAL_FUNCTIONS.has(upper) || this.index.extraFunctions.has(upper))) {
       const target: SymbolTarget = { kind: 'builtin', name: upper };
@@ -765,10 +847,10 @@ export class Binder {
     // A name one typo away from a declared name is almost certainly a typo (L1): an error, not a
     // model gap. Other unknown names stay an analysis boundary until the platform model is `tested`.
     if (this.quietNames > 0) {
-      this.coverage.unresolvedNames++;
+      this.gap('unresolvedNames', 'argument of a method on a receiver of unknown type');
       return { type: UNKNOWN };
     }
-    const similar = id.quoted || this.implicitsIncomplete ? undefined : this.similarName(upper, scope, globals);
+    const similar = id.quoted || this.implicitsIncomplete || this.scopeLeft === id ? undefined : this.similarName(upper, scope, globals);
     if (similar) {
       this.report('CAL0115', 'warning', 'core', `'${id.name}' is not declared. Did you mean '${similar}'?`, id);
       return { type: UNKNOWN };
@@ -776,18 +858,24 @@ export class Binder {
     // In a scope whose names are all known (L1, Timo's decision): a table or codeunit, no WITH on
     // a record outside the project or on a modelled system table, not quoted. Only system
     // functions missing from the model can then explain the name; those go to platform.functions.
+    if (this.missingMembers.has(upper)) {
+      this.gap('unresolvedNames', 'name already reported as missing field (CAL0101)');
+      return { type: UNKNOWN };
+    }
     if (this.safeScope(scope) || this.absentFromPossibleRecords(upper, scope)) {
       this.report(
         'CAL0116',
         'warning',
         'core',
         `'${id.name}' is not declared as a variable, parameter or procedure of ${this.node.type} ${this.node.id}. ` +
-          'If it is a system function the platform model does not know, add it to platform.functions in calconfig.json.',
+          (this.scopeLeft === id
+            ? `If ${id.name} is a system option type (${id.name}::Member) the platform model does not know, add its name to platform.functions in calconfig.json.`
+            : 'If it is a system function the platform model does not know, add it to platform.functions in calconfig.json.'),
         id,
       );
       return { type: UNKNOWN };
     }
-    this.coverage.unresolvedNames++;
+    this.gap('unresolvedNames', `unresolved name in a ${this.node.type} (CAL9001)`);
     this.report('CAL9001', 'info', 'coverage', `'${id.name}' is not resolved by the current platform model; checks depending on it are skipped.`, id, 'heuristic');
     return { type: UNKNOWN };
   }
@@ -897,6 +985,7 @@ export class Binder {
         `'${member.name}' is not a field, procedure or method of Table ${ctx.table!.id} "${ctx.table!.name}".`,
         member,
       );
+      this.missingMembers.add(member.name.toUpperCase());
       // Arguments of an unknown method (SETCURRENTKEYS(Field)) may be field names of the record:
       // they are not reported as undeclared names (0.3.2).
       return { type: UNKNOWN, unknownMember: true };
@@ -922,12 +1011,18 @@ export class Binder {
       return { type: UNKNOWN };
     }
     if (t.kind === 'external') {
-      this.coverage.missingExternalMetadata++;
+      this.gap('missingExternalMetadata', `members of ${t.name.toUpperCase()}`);
       return { type: UNKNOWN };
     }
     if (t.kind === 'simple') {
-      // Methods of complex simple types (BigText, File, InStream, ...) are not modelled yet.
-      this.coverage.unsupportedConstructs++;
+      // Methods of Dialog, File, BigText, InStream and OutStream are known by name (0.3.9, B12);
+      // other complex types (TestPage, Notification, ...) are not modelled yet.
+      if (!member.quoted && SIMPLE_TYPE_METHODS.get(t.name)?.has(member.name.toUpperCase())) {
+        const target: SymbolTarget = { kind: 'builtin', name: member.name.toUpperCase(), receiver: t.name };
+        this.addRef(member, target);
+        return { type: UNKNOWN, target };
+      }
+      this.gap('unsupportedConstructs', `methods of ${t.name}`);
     }
     void receiverSpan;
     return { type: UNKNOWN };
@@ -941,7 +1036,14 @@ export class Binder {
     const t = this.visitValue(e, scope, globals);
     if (t.noValue && !statement) {
       // L5: `IF Proc THEN`, `x := Proc;` with a procedure that has no return value
-      this.report('CAL0114', 'warning', 'core', `Procedure '${t.noValue}' has no return value and cannot be used in an expression.`, e);
+      // `IF NOT TryCreateX THEN` on a procedure without [TryFunction] (0.3.6: two cases in a NAV 2018 export)
+      const tryHint = /^Try(?![a-z])/.test(t.noValue) ? ` Its name suggests a [TryFunction]: check whether the attribute is missing in the export or in the original object.` : '';
+      this.report('CAL0114', 'warning', 'core', `Procedure '${t.noValue}' has no return value and cannot be used in an expression.${tryHint}`, e);
+    }
+    // a system function used without parentheses is a call without arguments (`IF STRLEN = 0`, B6)
+    if (e.kind === 'ident' && t.target?.kind === 'builtin' && !t.target.receiver) {
+      const arity = GLOBAL_FUNCTION_ARITY.get(t.target.name);
+      if (arity && arity[0] > 0) this.checkArity(arity[0], arity[1], 0, t.target.name, e);
     }
     return t;
   }
@@ -971,6 +1073,10 @@ export class Binder {
     if (e.kind === 'ident' || e.kind === 'member') {
       if (t.target?.kind === 'procedure') {
         const n = t.target.procedure.parameters.length;
+        if (n > 0 && e.kind === 'ident') {
+          const fallback = this.builtinFallback(e, t.target.procedure, 0, this.resolving?.scope);
+          if (fallback) return fallback;
+        }
         this.checkArity(n, n, 0, `procedure '${t.target.procedure.name}'`, e);
         const p = t.target.procedure;
         return { type: p.returnType ?? UNKNOWN, target: t.target, noValue: p.returnType || p.returnTypeText ? undefined : p.name };
@@ -1004,11 +1110,18 @@ export class Binder {
         const argTypes: (Typed | undefined)[] = [];
         // Arguments of a method on a receiver of unknown type (CurrForm.Ctrl.MatrixRec.SETFILTER("Period Start"))
         // may be fields of a record the model cannot see: no undeclared-name findings (0.3.3).
-        const quietArgs = callee.unknownMember || (e.callee.kind === 'member' && !callee.target && !callee.recordMethod && callee.type.kind === 'unknown');
+        // Rec."SECURITYFILTERING"("SECURITYFILTERING"): C/SIDE writes the option value quoted (0.3.6)
+        const quietArgs =
+          callee.unknownMember ||
+          callee.recordMethod?.name === 'SECURITYFILTERING' ||
+          (e.callee.kind === 'member' && !callee.target && !callee.recordMethod && callee.type.kind === 'unknown');
         e.args.forEach((arg, i) => {
           const isFieldArg = fieldArgs && (fieldArgs === 'all' || fieldArgs.includes(i));
           if (isFieldArg && arg.kind === 'ident' && callee.recordMethod) {
             this.fieldArgument(callee.recordMethod.ctx, arg, callee.recordMethod.name);
+            argTypes.push(undefined);
+          } else if (i === 0 && callee.queryColumnMethod && arg.kind === 'ident') {
+            // Qry.SETRANGE(Code, ...): a column of the query, not a variable of the caller (0.3.5)
             argTypes.push(undefined);
           } else {
             this.rowArgument = arg.kind === 'index' ? arg : undefined;
@@ -1018,9 +1131,17 @@ export class Binder {
             this.rowArgument = undefined;
           }
         });
+        if (callee.target?.kind === 'procedure' && this.arityMismatch(callee.target.procedure, e.args.length)) {
+          const fallback = this.builtinFallback(e.callee, callee.target.procedure, e.args.length, scope);
+          if (fallback) return fallback;
+        }
         if (callee.target?.kind === 'procedure') {
           const params = callee.target.procedure.parameters;
-          this.checkArity(params.length, params.length, e.args.length, `procedure '${callee.target.procedure.name}'`, e.callee);
+          // after a wrong argument count the remaining arguments are not checked position by position (0.3.5)
+          if (!this.checkArity(params.length, params.length, e.args.length, `procedure '${callee.target.procedure.name}'`, e.callee)) {
+            const p = callee.target.procedure;
+            return { type: p.returnType ?? UNKNOWN, noValue: p.returnType || p.returnTypeText ? undefined : p.name };
+          }
           params.forEach((param, i) => {
             const arg = e.args[i];
             if (param.byRef && arg && !this.isAssignable(arg, argTypes[i])) {
@@ -1035,6 +1156,10 @@ export class Binder {
         if (callee.recordMethod) {
           const arity = RECORD_METHOD_ARITY.get(callee.recordMethod.name);
           if (arity) this.checkArity(arity[0], arity[1], e.args.length, callee.recordMethod.name, e.callee);
+        } else if (e.callee.kind === 'ident' && callee.target?.kind === 'builtin' && !callee.target.receiver) {
+          // system functions (B6, 0.3.9): before, only checked when an own procedure hid the name
+          const arity = GLOBAL_FUNCTION_ARITY.get(callee.target.name);
+          if (arity) this.checkArity(arity[0], arity[1], e.args.length, callee.target.name, e.callee);
         }
         return { type: UNKNOWN };
       }
@@ -1092,8 +1217,15 @@ export class Binder {
           this.addRef(left, { kind: 'builtin', name: 'ACTION' });
           return { type: ACTION_TYPE };
         }
+        // CLIENTTYPE::Phone, TEXTENCODING::UTF8, ...: system option types (0.3.5); a visible name still wins
+        if (left.kind === 'ident' && !left.quoted && SYSTEM_OPTION_TYPES.has(left.name.toUpperCase()) && !this.visibleName(left.name.toUpperCase(), scope, globals)) {
+          this.addRef(left, { kind: 'builtin', name: left.name.toUpperCase() });
+          return { type: { kind: 'simple', name: left.name.toUpperCase() } };
+        }
         // Option member access (Type::Item, "Table".Field::Member)
+        this.scopeLeft = e.left;
         const lt = this.visit(e.left, scope, globals);
+        this.scopeLeft = undefined;
         if (lt.type.kind === 'option' && lt.type.members.length > 0) {
           const want = e.member.name.trim().toUpperCase();
           const sys = lt.target?.kind === 'field' && lt.target.object.uri === '' ? lt.target : undefined;
@@ -1121,7 +1253,7 @@ export class Binder {
           }
           return { type: lt.type };
         }
-        this.coverage.unsupportedConstructs++;
+        this.gap('unsupportedConstructs', 'X::Member on a value of unknown type');
         return { type: UNKNOWN };
       }
       case 'unary':
@@ -1156,10 +1288,65 @@ export class Binder {
 
   // ---- S05 semantic checks ---------------------------------------------------------------
 
-  private checkArity(min: number, max: number, given: number, what: string, span: Span): void {
-    if (given >= min && given <= max) return;
+  private checkArity(min: number, max: number, given: number, what: string, span: Span): boolean {
+    if (given >= min && given <= max) return true;
     const expected = min === max ? `${min}` : max === Infinity ? `at least ${min}` : `${min}–${max}`;
     this.report('CAL0105', 'error', 'core', `${what} expects ${expected} argument(s), ${given} given.`, span);
+    return false;
+  }
+
+  private arityMismatch(p: ProcedureSymbol, given: number): boolean {
+    return p.parameters.length !== given;
+  }
+
+  /**
+   * An own procedure named like a system function or a method of the implicit record, called with
+   * another number of arguments: C/SIDE calls the system function or the record method then
+   * (`LOCAL PROCEDURE Clear()` and `CLEAR(Txt)`; a page procedure `AutofillQty()` calling
+   * `AutofillQty(x)` of its source table), 0.3.5. Only unqualified calls of own procedures.
+   */
+  private builtinFallback(callee: Expression, p: ProcedureSymbol, given: number, scope: Scope | undefined): Typed | undefined {
+    if (callee.kind !== 'ident' || callee.quoted || !scope) return undefined;
+    if (!this.self.procedures.includes(p)) return undefined;
+    const upper = callee.name.toUpperCase();
+    const ctxs = [...scope.withStack, ...(scope.implicitRecord ? [scope.implicitRecord] : [])];
+    // the reference to the own procedure was added before the arguments were bound
+    const dropOwnRef = () => {
+      for (let i = this.references.length - 1; i >= 0; i--) {
+        const r = this.references[i];
+        if (r.start === callee.start && r.end === callee.end) {
+          this.references.splice(i, 1);
+          return;
+        }
+      }
+    };
+    for (const ctx of ctxs) {
+      if (ctx.status !== 'found' || !ctx.table || ctx.table === this.self) continue;
+      const proc = lookups(ctx.table).procedures.get(upper);
+      if (proc && proc.parameters.length === given && !proc.local) {
+        dropOwnRef();
+        const target: SymbolTarget = { kind: 'procedure', object: ctx.table, procedure: proc };
+        this.addRef(callee, target);
+        return { type: proc.returnType ?? UNKNOWN, target, noValue: proc.returnType || proc.returnTypeText ? undefined : proc.name };
+      }
+      const methodArity = RECORD_METHOD_ARITY.get(upper);
+      if (RECORD_METHODS.has(upper) && (!methodArity || (given >= methodArity[0] && given <= methodArity[1]))) {
+        dropOwnRef();
+        const target: SymbolTarget = { kind: 'builtin', name: upper, receiver: 'Record' };
+        this.addRef(callee, target);
+        return { type: UNKNOWN, target };
+      }
+    }
+    // the system function only when its argument count fits (Clear(Txt, 1, 2) fits neither, 0.3.6)
+    const arity = GLOBAL_FUNCTION_ARITY.get(upper);
+    if (arity && (given < arity[0] || given > arity[1])) return undefined;
+    if (GLOBAL_FUNCTIONS.has(upper) || this.index.extraFunctions.has(upper)) {
+      dropOwnRef();
+      const target: SymbolTarget = { kind: 'builtin', name: upper };
+      this.addRef(callee, target);
+      return { type: UNKNOWN, target };
+    }
+    return undefined;
   }
 
   /** VAR arguments must be variables, fields or array elements (LNG-008). Unknown targets pass. */
@@ -1192,7 +1379,7 @@ export class Binder {
     };
     const ok = allowed[t];
     if (ok === false) {
-      this.report('CAL0108', 'error', 'core', `A ${lt} value cannot be ${to ? `passed to ${to} of type` : 'assigned to'} ${formatType(target.type)}.`, value);
+      this.report('CAL0108', 'error', 'core', `${/^[aeiou]/.test(lt) ? 'An' : 'A'} ${lt} value cannot be ${to ? `passed to ${to} of type` : 'assigned to'} ${formatType(target.type)}.`, value);
       return;
     }
     if ((t === 'TEXT' || t === 'CODE') && lt === 'string' && target.type.length !== undefined) {
@@ -1220,10 +1407,13 @@ export class Binder {
     if (!member.quoted && methods?.has(upper)) {
       const target: SymbolTarget = { kind: 'builtin', name: upper, receiver: t.objectType };
       this.addRef(member, target);
+      if (t.objectType === 'Query' && QUERY_COLUMN_METHODS.has(upper)) return { type: UNKNOWN, target, queryColumnMethod: { query: obj } };
       return { type: UNKNOWN, target };
     }
+    // Qry.Code after Qry.READ: the value of a column (0.3.5)
+    if (t.objectType === 'Query' && obj && this.queryColumn(obj, member.name)) return { type: UNKNOWN };
     // The method lists are not exhaustive: an unknown member is a boundary, not an error.
-    this.coverage.unresolvedNames++;
+    this.gap('unresolvedNames', `unknown member of a ${t.objectType} variable (CAL9001)`);
     this.report('CAL9001', 'info', 'coverage', `'${member.name}' is neither a procedure of ${t.objectType} ${t.id ?? t.name ?? '?'} nor a modelled ${t.objectType} method; checks depending on it are skipped.`, member, 'heuristic');
     return { type: UNKNOWN };
   }
@@ -1314,6 +1504,19 @@ export class Binder {
       if (t.field) checkField(target, t.field, label);
       for (const w of t.where) checkField(target, w.field, `${label} filter`);
     }
+  }
+
+  /** Column, filter or data item of a query by name (case-insensitive). */
+  private queryColumn(query: ObjectSymbol, name: string): boolean {
+    const upper = name.toUpperCase();
+    // A column without a name is addressed by a name derived from its DataSource (and Method):
+    // spaces and special characters become '_' ("Field 4" -> Field_4, Sum of "Amount (LCY)" ->
+    // Sum_Amount_LCY). The exact rule is not documented, so letters and digits are compared (B9).
+    const alnum = (x: string) => x.toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const key = alnum(name);
+    return query.elements.some(
+      (el) => el.name?.toUpperCase() === upper || (!el.name?.trim() && !!el.dataSource && (alnum(el.dataSource) === key || (!!el.method && alnum(el.method + el.dataSource) === key))),
+    );
   }
 
   /** Field-name argument of SETRANGE/TESTFIELD/... (LNG-009). */

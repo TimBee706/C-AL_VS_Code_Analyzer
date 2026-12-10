@@ -38,10 +38,12 @@ import {
   describeTarget,
   FileAnalysis,
   findReferences,
+  ensureBound,
   ObjectSymbol,
   SymbolTarget,
   loadConfig,
   ParseCache,
+  DeclarationCache,
   pathKey,
   ProjectAnalysis,
   Reference,
@@ -53,6 +55,8 @@ const connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments(TextDocument);
 
 let debounceMs = 300;
+/** The language server writes the declaration cache after its first run, then at most this often. */
+const CACHE_SAVE_INTERVAL_MS = 5 * 60_000;
 /** Workspace folders as file system paths (multi-root, WS-011). */
 let workspaceFolders: string[] = [];
 
@@ -127,6 +131,15 @@ class Project {
   private abort?: AbortController;
   /** Unchanged files are not parsed again between runs (PKG-007). */
   private readonly parseCache = new ParseCache();
+  /**
+   * Same declaration cache as the CLI (`.calbuild/cache/declarations.json`, 0.3.9, B1): unchanged
+   * files keep their declarations and results, only changed files and their dependents are bound.
+   */
+  private declCache?: DeclarationCache;
+  private declCacheKey = '';
+  private lastCacheSave = 0;
+  /** Diagnostics last sent per URI (only changes are sent again). */
+  private sent = new Map<string, string>();
 
   constructor(readonly root: string) {}
 
@@ -154,7 +167,14 @@ class Project {
     const hitsBefore = this.parseCache.hits;
     let analysis: ProjectAnalysis;
     try {
-      analysis = await analyzeProject({ root: this.root, loaded: loadConfig(this.root), overlays: ov, signal: controller.signal, uriFor, parseCache: this.parseCache });
+      const loaded = loadConfig(this.root);
+      const key = `${loaded.config.build.directory}|${loaded.config.sources.encoding}`;
+      if (!this.declCache || key !== this.declCacheKey) {
+        this.declCache = DeclarationCache.load(this.root, loaded.config.build.directory, loaded.config.sources.encoding);
+        this.declCacheKey = key;
+        this.lastCacheSave = 0;
+      }
+      analysis = await analyzeProject({ root: this.root, loaded, overlays: ov, signal: controller.signal, uriFor, parseCache: this.parseCache, declarationCache: this.declCache, retainSyntax: 'overlays' });
     } catch (e) {
       if (controller.signal.aborted) return;
       log(`analysis of ${this.root} failed: ${(e as Error).stack ?? e}`);
@@ -163,6 +183,8 @@ class Project {
     // Never let an older run overwrite a newer one (UX-003).
     if (myGeneration !== this.generation) return;
     this.current = analysis;
+    // writing a large cache takes a moment: after the first run, then at most every 5 minutes
+    if (Date.now() - this.lastCacheSave > CACHE_SAVE_INTERVAL_MS) this.saveCache();
     this.analysedOverlayText = new Map([...ov].map(([k, v]) => [k, v.text]));
     this.filesByKey = new Map(analysis.files.filter((f) => f.file.path).map((f) => [pathKey(f.file.path!), f]));
     this.publish(analysis, new Map([...ov.values()].map((o) => [o.uri, o.version])));
@@ -171,6 +193,11 @@ class Project {
     log(
       `${this.root}: ${analysis.coverage.filesDiscovered} files, ${analysis.coverage.objectsIndexed} objects in ${Date.now() - started} ms, ${this.parseCache.hits - hitsBefore} parses reused (snapshot ${analysis.snapshotId}, coverage ${analysis.coverage.status})`,
     );
+  }
+
+  saveCache(): void {
+    if (this.declCache?.save()) log(`${this.root}: declaration cache written`);
+    this.lastCacheSave = Date.now();
   }
 
   /** Diagnostics carry the document version they were computed for (UX-003: no stale results). */
@@ -183,9 +210,24 @@ class Project {
       if (!byUri.has(d.uri)) byUri.set(d.uri, []);
       byUri.get(d.uri)!.push(ld);
     }
-    for (const [uri, diagnostics] of byUri) connection.sendDiagnostics({ uri, diagnostics, version: versions.get(uri) });
+    // only what changed since the last run (0.3.9, B1: 18202 messages per run on 9101 files)
+    for (const [uri, diagnostics] of byUri) {
+      const version = versions.get(uri);
+      const sig = `${version ?? ''}|${JSON.stringify(diagnostics)}`;
+      if (this.sent.get(uri) === sig) continue;
+      if (!this.sent.has(uri) && diagnostics.length === 0 && version === undefined) {
+        this.sent.set(uri, sig); // nothing to clear
+        continue;
+      }
+      connection.sendDiagnostics({ uri, diagnostics, version });
+      this.sent.set(uri, sig);
+    }
     // deleted, renamed or newly excluded files: clear stale diagnostics (WS-012)
-    for (const uri of this.published) if (!byUri.has(uri)) connection.sendDiagnostics({ uri, diagnostics: [] });
+    for (const uri of this.published) {
+      if (byUri.has(uri)) continue;
+      connection.sendDiagnostics({ uri, diagnostics: [] });
+      this.sent.delete(uri);
+    }
     this.published = new Set(byUri.keys());
   }
 
@@ -204,6 +246,7 @@ class Project {
     if (!this.published.has(uri)) return;
     connection.sendDiagnostics({ uri, diagnostics: [] });
     this.published.delete(uri);
+    this.sent.delete(uri);
     this.schedule();
   }
 
@@ -211,6 +254,7 @@ class Project {
     this.dispose();
     for (const uri of this.published) connection.sendDiagnostics({ uri, diagnostics: [] });
     this.published.clear();
+    this.sent.clear();
   }
 
   dispose(): void {
@@ -264,9 +308,12 @@ class Project {
     if (!this.isFresh()) await this.run();
   }
 
+  /** File analysis of a document, with syntax tree and binding (rebuilt for files released after the run). */
   fileFor(uri: string): FileAnalysis | undefined {
     const k = keyOfUri(uri);
-    return k ? this.filesByKey.get(k) : undefined;
+    const fa = k ? this.filesByKey.get(k) : undefined;
+    if (fa && this.current) ensureBound(this.current, fa);
+    return fa;
   }
 }
 
@@ -416,8 +463,8 @@ async function targetAt(uri: string, position: Pos): Promise<{ target: SymbolTar
   if (!analysis || !file) return undefined;
   const key = keyOfUri(uri);
   const sameFile = (u: string) => keyOfUri(u) === key;
-  // declarations that are referenced somewhere (covers locals and parameters)
-  for (const fa of analysis.files) {
+  // declarations of this file that are referenced in it (covers locals and parameters)
+  for (const fa of [file]) {
     for (const r of fa.bind?.references ?? []) {
       const loc = targetLocation(r.target);
       if (loc && sameFile(loc.uri) && contains(loc.range, position)) return { target: r.target, project };
@@ -559,4 +606,8 @@ connection.onHover(async (params): Promise<Hover | null> => {
 });
 
 documents.listen(connection);
+connection.onShutdown(() => {
+  for (const p of projects.values()) p.saveCache();
+});
+
 connection.listen();

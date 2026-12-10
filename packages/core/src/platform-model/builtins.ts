@@ -5,7 +5,7 @@
  * names are therefore reported as coverage, not as errors, until the model reaches `tested`.
  */
 
-export const PLATFORM_MODEL_VERSION = 'baseline-0.9';
+export const PLATFORM_MODEL_VERSION = 'baseline-0.12';
 
 /** Record data type methods (union over NAV 2009–2018). */
 export const RECORD_METHODS = new Set([
@@ -15,7 +15,7 @@ export const RECORD_METHODS = new Set([
   'FIND', 'FINDFIRST', 'FINDLAST', 'FINDSET', 'GET', 'GETFILTER', 'GETFILTERS', 'GETPOSITION', 'GETRANGEMAX',
   'GETRANGEMIN', 'GETVIEW', 'HASFILTER', 'HASLINKS', 'INIT', 'INSERT', 'ISEMPTY', 'ISTEMPORARY', 'LOCKTABLE', 'MARK',
   'MARKEDONLY', 'MODIFY', 'MODIFYALL', 'NEXT', 'READCONSISTENCY', 'READPERMISSION', 'RECORDID', 'RECORDLEVELLOCKING',
-  'RENAME', 'RESET', 'SECURITYFILTERING', 'SETAUTOCALCFIELDS', 'SETCURRENTKEY', 'SETFILTER', 'SETPERMISSIONFILTER',
+  'RENAME', 'RESET', 'SECURITYFILTERING', 'SETASCENDING', 'GETASCENDING', 'SETAUTOCALCFIELDS', 'SETCURRENTKEY', 'SETFILTER', 'SETPERMISSIONFILTER',
   'SETPOSITION', 'SETRANGE', 'SETRECFILTER', 'SETVIEW', 'TABLECAPTION', 'TABLENAME', 'TESTFIELD', 'TRANSFERFIELDS',
   'VALIDATE', 'WRITEPERMISSION',
 ]);
@@ -43,6 +43,8 @@ export const RECORD_FIELD_ARGUMENTS: ReadonlyMap<string, number[] | 'all'> = new
   ['SETAUTOCALCFIELDS', 'all'],
   ['CALCSUMS', 'all'],
   ['SETCURRENTKEY', 'all'],
+  ['SETASCENDING', [0]],
+  ['GETASCENDING', [0]],
 ]);
 
 export const CODEUNIT_METHODS = new Set(['RUN']);
@@ -73,6 +75,40 @@ export const GLOBAL_FUNCTIONS = new Set([
   'CONTEXTURL', 'COPYSTREAM', 'DATI2VARIANT', 'GETSTAMP', 'SETSTAMP', 'VARIANT2DATE', 'VARIANT2TIME',
   // 0.3.2: namespaces of system functions (DIALOG.CONFIRM, DIALOG.STRMENU, SYSTEM.ENVIRON)
   'DIALOG', 'SYSTEM',
+  // 0.3.5: NAV 2013–2018 functions, namespaces and the BREAK statement found on a large NAV 2016 export
+  'BREAK', 'DEBUGGER', 'SESSION', 'TASKSCHEDULER', 'NAVAPP', 'PRODUCTNAME', 'COMPANYPROPERTY', 'SID',
+  'DELETEENCRYPTIONKEY', 'EXPORTDATA', 'IMPORTDATA', 'GETDOCUMENTURL', 'SENDTRACETAG', 'GETEXECUTIONCONTEXT',
+  // 0.3.6: user, company and connection functions; DATABASE as receiver (DATABASE.USERSECURITYID)
+  'HASTABLECONNECTION', 'CHANGEUSERPASSWORD', 'SETUSERPASSWORD', 'DATAFILEINFORMATION', 'COPYCOMPANY',
+  'LASTUSEDROWVERSION', 'MINIMUMACTIVEROWVERSION', 'DATABASE',
+]);
+
+/**
+ * Argument count [min, max] of system functions, used only to decide whether a call with the
+ * name of an own procedure can be the system function (0.3.6). Functions not listed are not checked.
+ */
+export const GLOBAL_FUNCTION_ARITY: ReadonlyMap<string, readonly [number, number]> = new Map<string, readonly [number, number]>([
+  ['ABS', [1, 1]], ['CALCDATE', [1, 2]], ['CLEAR', [1, 1]], ['CLEARALL', [0, 0]], ['CLOSINGDATE', [1, 1]],
+  ['COMMIT', [0, 0]], ['COMPANYNAME', [0, 0]], ['CONFIRM', [1, Infinity]], ['CONVERTSTR', [3, 3]],
+  ['COPYSTR', [2, 3]], ['CREATEDATETIME', [2, 2]], ['CREATEGUID', [0, 0]], ['CURRENTDATETIME', [0, 0]],
+  ['DATE2DMY', [2, 2]], ['DATE2DWY', [2, 2]], ['DELCHR', [1, 3]], ['DELSTR', [2, 3]], ['DMY2DATE', [1, 3]],
+  ['DT2DATE', [1, 1]], ['DT2TIME', [1, 1]], ['DWY2DATE', [1, 3]], ['ERROR', [1, Infinity]], ['EVALUATE', [2, 3]],
+  ['FORMAT', [1, 3]], ['GUIALLOWED', [0, 0]], ['INCSTR', [1, 1]], ['INSSTR', [3, 3]], ['ISNULLGUID', [1, 1]],
+  ['LOWERCASE', [1, 1]], ['MAXSTRLEN', [1, 1]], ['MESSAGE', [1, Infinity]], ['NORMALDATE', [1, 1]],
+  ['PADSTR', [2, 3]], ['POWER', [2, 2]], ['RANDOM', [1, 1]], ['RANDOMIZE', [0, 1]], ['ROUND', [1, 3]],
+  ['SELECTSTR', [2, 2]], ['SLEEP', [1, 1]], ['STRCHECKSUM', [1, 3]], ['STRLEN', [1, 1]], ['STRMENU', [1, 3]],
+  ['STRPOS', [2, 2]], ['STRSUBSTNO', [1, Infinity]], ['TIME', [0, 0]], ['TODAY', [0, 0]], ['UPPERCASE', [1, 1]],
+  ['USERID', [0, 0]], ['WORKDATE', [0, 1]], ['COPYARRAY', [3, 4]], ['COMPRESSARRAY', [1, 1]], ['ARRAYLEN', [1, 2]],
+]);
+
+/**
+ * System option types used as `TYPE::Member` (NAV 2013–2018). Members are not checked: the lists
+ * differ between versions (0.3.5).
+ */
+export const SYSTEM_OPTION_TYPES = new Set([
+  'CLIENTTYPE', 'DEFAULTLAYOUT', 'REPORTFORMAT', 'TABLECONNECTIONTYPE', 'OBJECTTYPE', 'TRANSACTIONTYPE',
+  'TEXTENCODING', 'SECURITYFILTER', 'EXECUTIONMODE', 'EXECUTIONCONTEXT', 'DATASCOPE', 'NOTIFICATIONSCOPE',
+  'VERBOSITY', 'DATACLASSIFICATION', 'PAGEBACKGROUNDTASKERROR', 'FIELDCLASS', 'FIELDTYPE', 'PERMISSIONOBJECTTYPE',
 ]);
 
 /** Implicit variables per object context. */
@@ -123,6 +159,13 @@ export const RECORD_METHOD_ARITY: ReadonlyMap<string, readonly [number, number]>
   ['FIND', [0, 1]],
   ['NEXT', [0, 1]],
   ['DELETE', [0, 1]],
+  ['INSERT', [0, 1]],
+  ['SETRECFILTER', [0, 0]],
+  ['CLEARMARKS', [0, 0]],
+  ['MARKEDONLY', [0, 1]],
+  ['MARK', [0, 1]],
+  ['LOCKTABLE', [0, 2]],
+  ['COPY', [1, 2]],
   ['DELETEALL', [0, 1]],
   ['MODIFY', [0, 1]],
   ['TABLENAME', [0, 0]],
@@ -130,7 +173,12 @@ export const RECORD_METHOD_ARITY: ReadonlyMap<string, readonly [number, number]>
   ['COPYFILTER', [2, 2]],
   ['COPYFILTERS', [1, 1]],
   ['TRANSFERFIELDS', [1, 2]],
+  ['SETASCENDING', [2, 2]],
+  ['GETASCENDING', [1, 1]],
 ]);
+
+/** Query methods whose first argument names a column or filter of the query (0.3.5). */
+export const QUERY_COLUMN_METHODS = new Set(['SETFILTER', 'SETRANGE', 'GETFILTER', 'COLUMNCAPTION', 'COLUMNNAME', 'COLUMNNO']);
 
 /**
  * Methods of Page/Report/XMLport/Query variables (S05). These lists are not exhaustive; an unknown
@@ -141,6 +189,23 @@ export const OBJECT_VARIABLE_METHODS: Readonly<Record<'Page' | 'Report' | 'XMLpo
   Form: new Set(['RUN', 'RUNMODAL', 'SETRECORD', 'GETRECORD', 'SETTABLEVIEW', 'SETSELECTIONFILTER', 'LOOKUPMODE', 'EDITABLE', 'CLOSE', 'UPDATE', 'SAVERECORD', 'ACTIVATE', 'OBJECTID', 'CAPTION']),
   Report: new Set(['RUN', 'RUNMODAL', 'SETTABLEVIEW', 'USEREQUESTPAGE', 'USEREQUESTFORM', 'SAVEASPDF', 'SAVEASEXCEL', 'SAVEASWORD', 'SAVEASXML', 'SAVEAS', 'EXECUTE', 'PRINT', 'PREVIEW', 'RUNREQUESTPAGE', 'OBJECTID', 'DEFAULTLAYOUT', 'WORDXMLPART', 'BREAK', 'QUIT', 'SKIP']),
   XMLport: new Set(['RUN', 'IMPORT', 'EXPORT', 'SETTABLEVIEW', 'SETSOURCE', 'SETDESTINATION', 'FILENAME', 'TEXTENCODING', 'BREAK', 'BREAKUNBOUND', 'QUIT', 'SKIP', 'CURRENTPATH']),
-  Query: new Set(['OPEN', 'READ', 'CLOSE', 'SETFILTER', 'SETRANGE', 'GETFILTER', 'GETFILTERS', 'SAVEASXML', 'SAVEASCSV', 'TOPNUMBEROFROWS', 'COLUMNCAPTION', 'COLUMNNAME', 'COLUMNNO']),
+  Query: new Set(['OPEN', 'READ', 'CLOSE', 'SETFILTER', 'SETRANGE', 'GETFILTER', 'GETFILTERS', 'SAVEASXML', 'SAVEASCSV', 'TOPNUMBEROFROWS', 'COLUMNCAPTION', 'COLUMNNAME', 'COLUMNNO', 'SECURITYFILTERING']),
   Dataport: new Set(['RUN', 'RUNMODAL', 'IMPORT', 'FILENAME', 'SETTABLEVIEW', 'BREAK', 'QUIT', 'SKIP']),
 };
+
+/** Methods of complex simple types, by type name (0.3.9, B12). Names only; arguments are not checked. */
+export const SIMPLE_TYPE_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['DIALOG', new Set(['OPEN', 'UPDATE', 'CLOSE', 'INPUT', 'HIDESUBSEQUENTDIALOGS', 'LOGERROR'])],
+  [
+    'FILE',
+    new Set([
+      'OPEN', 'CLOSE', 'CREATE', 'READ', 'WRITE', 'SEEK', 'POS', 'LEN', 'TRUNC', 'TEXTMODE', 'WRITEMODE', 'QUERYREPLACE',
+      'CREATEINSTREAM', 'CREATEOUTSTREAM', 'CREATETEMPFILE', 'NAME', 'RENAME', 'ERASE', 'EXISTS', 'COPY', 'GETSTAMP',
+      'SETSTAMP', 'ISPATHTEMPORARY', 'UPLOAD', 'DOWNLOAD', 'UPLOADINTOSTREAM', 'DOWNLOADFROMSTREAM', 'VIEW',
+      'VIEWFROMSTREAM', 'ENVIRONMENT', 'CLIENTTEMPFILENAME',
+    ]),
+  ],
+  ['BIGTEXT', new Set(['ADDTEXT', 'GETSUBTEXT', 'LENGTH', 'READ', 'TEXTPOS', 'WRITE'])],
+  ['INSTREAM', new Set(['READ', 'READTEXT', 'EOS'])],
+  ['OUTSTREAM', new Set(['WRITE', 'WRITETEXT'])],
+]);

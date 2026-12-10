@@ -1,5 +1,195 @@
 # Changelog
 
+## 0.3.9 — Preview (10.12.2026)
+
+Testbericht zu 0.3.8 am NAV-2016/2018-Export (9101 Dateien, 250 MB): keine False Positives, aber der
+Language Server war auf diesem Export nicht benutzbar. Alle Tests nutzen die synthetischen Beispiele
+aus dem Bericht.
+
+**Wichtig für JSON-Konsumenten (seit 0.3.5):** `--format json` enthält Infos nur mit `--show-info`.
+
+**Editor / Language Server (B1)**
+- Der Language Server nutzt denselben Deklarations-Cache wie die CLI (`.calbuild/cache`). Er schreibt
+  ihn nach dem ersten Lauf und danach höchstens alle 5 Minuten sowie beim Beenden.
+- Nach einer Änderung werden nur die geänderte Datei und die Dateien, die ihre Deklarationen nutzen,
+  neu gebunden. Syntaxbäume und Bindungen hält er nur für geöffnete Dateien. Andere Dateien werden
+  bei Bedarf neu gebunden (Gehe zu Definition, Referenzen).
+- Diagnosen werden nur noch gesendet, wenn sie sich geändert haben. Dateien ohne Meldung bekommen beim
+  Start keine leere Nachricht mehr.
+- Synthetisch (9000 Dateien, 227 MB): mit vorhandenem Cache erste Analyse in 2,2 s, Änderung bis zur
+  neuen Diagnose 1,3 s, Spitze 1,4 GB RSS. Ohne Cache 69 s und 2,4 GB statt Absturz.
+
+**Speicher (B3)**
+- Der kalte Lauf hält die Syntaxbäume nicht mehr für alle Dateien: Deklarationen werden direkt nach
+  dem Parsen übernommen, die Datei wird vor dem Binden noch einmal geparst. Synthetisch: Heap 4 GB →
+  0,4 GB. Der Lauf geht jetzt mit `--max-old-space-size=1000` durch, die Laufzeit ist gleich geblieben.
+
+**Inkrementelle Läufe (B2)**
+- Ein Ergebnis bleibt gültig, solange sich keine Deklaration ändert, die die Datei beim Binden
+  nachgeschlagen hat (vorher: irgendeine Deklaration im Projekt). Ein Feld umbenennen bindet die
+  Tabelle und die Dateien, die sie nutzen, statt aller Dateien. Synthetisch: 2 statt 9000 Dateien,
+  2,3 s statt Vollbindung. Das Ergebnis ist identisch mit `--no-cache`.
+
+**Zeitstempel (B4)**
+- Der Stempel enthält zusätzlich die Change-Time (ctime). Das Dateisystem setzt sie bei jedem
+  Schreiben, auch wenn ein Werkzeug die Änderungszeit zurücksetzt. Eine solche Datei wird wieder
+  gelesen.
+
+**Gate (B5)**
+- Neues Preset `gate-strict` (`analysis.preset` oder `calcheck init --preset gate-strict`): `CAL0115`
+  und `CAL0116` (nicht deklarierter Name) sind dann Errors, die Cops bleiben wie bei `legacy-safe`.
+  Der Standard bleibt Warning.
+
+**Fehlende Meldungen (B6)**
+- `CAL0105` prüft die Argumentzahl von Systemfunktionen auch ohne verdeckende Prozedur (`MESSAGE;`,
+  `UPPERCASE(Txt,1)`, `COPYSTR(…,4 Argumente)`, `FORMAT(…,4 Argumente)`), auch ohne Klammern
+  (`IF STRLEN = 0`). Dazu kommen die Record-Methoden `INSERT`, `SETRECFILTER`, `CLEARMARKS`,
+  `MARKEDONLY`, `MARK`, `LOCKTABLE` und `COPY`.
+
+**Analysegrenzen (B9–B12)**
+- Query-Spalten ohne Namen werden über ihre DataSource gefunden (`Qry.Field_4`, `Qry.Sum_Field2`).
+  Verglichen werden nur Buchstaben und Ziffern, weil die genaue Namensregel nicht dokumentiert ist (B9).
+- XMLport-Tabellenknoten ohne `VariableName` sind unter dem Tabellennamen als Record-Variable
+  bekannt. Der Knotenname bleibt wie bisher gültig (B10).
+- Trigger und Controls einer Report-Request-Page mit `SourceTable` haben deren Record als impliziten
+  Record (B11).
+- Die Methoden von Dialog, File, BigText, InStream und OutStream sind bekannt (B12).
+- Neu `coverage.breakdown` im JSON und `--coverage-detail` im Text: Die Abdeckungszähler werden nach
+  Konstrukten aufgeschlüsselt, z. B. `unsupportedConstructs: methods of TESTPAGE` (B12).
+
+**Hilfe (B15)**
+- `calcheck --help` erklärt bei `--format`, dass JSON Infos nur mit `--show-info` enthält.
+- Der Cache wird beim ersten Lauf mit 0.3.9 neu aufgebaut (neues Format und Plattformmodell
+  baseline-0.12).
+
+## 0.3.8 — Preview (10.12.2026)
+
+Testlauf von 0.3.7 am selben NAV-2016/2018-Export: Der Cache-Lauf (R1) verbrachte rund 6,5 s in
+`parse`, obwohl nichts geparst wurde.
+
+**Wichtig für JSON-Konsumenten (seit 0.3.5):** `--format json` enthält Infos nur mit `--show-info`.
+
+**Schnellerer Cache-Lauf (R1)**
+- Eine Datei, deren Größe und Änderungszeit dem Deklarations-Cache entsprechen, wird nicht mehr
+  gelesen und nicht gehasht. Muss sie doch gebunden werden (z. B. weil sich eine Deklaration in
+  einer anderen Datei geändert hat), wird sie dann gelesen. Dateien, die in den letzten 2 Sekunden
+  geändert wurden, bekommen keinen Zeitstempel im Cache. `--no-cache` erzwingt einen vollen Lauf.
+- Bei einem Cache-Treffer wird die Datei nicht mehr dekodiert (cp850), es wird keine Zeilentabelle
+  aufgebaut und keine UTF-8-Prüfung gemacht. Das geschieht erst, wenn die Datei geparst werden muss.
+- Das Wiederherstellen der Ergebnisse aus dem Cache ist schneller.
+- Synthetisches Projekt mit 9000 Dateien und 227 MB: Phase `parse` im Cache-Lauf 2,9 s → 0,4 s,
+  gesamt 4,6 s → 1,9 s. Ausgabe unverändert (byte-gleiches JSON). Den größten Rest macht jetzt das
+  Laden des Caches (`cache-load`) aus.
+- `--timings`: Die Zeile `work:` nennt zusätzlich die Dateien, die wegen unveränderter Größe und
+  Änderungszeit nicht gelesen wurden. Neue Zeile `parse phase:` mit den Millisekunden für Lesen,
+  Hashen, Cache-Abfrage, Dekodieren und Parsen.
+- Der Cache wird beim ersten Lauf mit 0.3.8 neu aufgebaut (neue Version).
+
+**Meldungen**
+- `CAL0114`: Der `[TryFunction]`-Hinweis erscheint nur noch, wenn nach `Try` ein neues Wort beginnt
+  (`TryCreate`, `Try_Post`), nicht bei `Tryout` oder `Trying` (N8).
+
+## 0.3.7 — Preview (10.12.2026)
+
+Testlauf von 0.3.6 am selben NAV-2016/2018-Export: 48 Errors und 182 Warnings, nach Prüfung keine
+False Positives mehr unter Errors und Warnings.
+
+**Wichtig für JSON-Konsumenten (seit 0.3.5):** `--format json` enthält Infos nur mit `--show-info`.
+
+- `--timings` zeigt bei `check` zusätzlich eine Zeile `work:` mit gelesenen Dateien (MB), Treffern
+  im Deklarations-Cache, geparsten, wiederverwendeten und gebundenen Dateien. Damit lässt sich ein
+  langsamer Cache-Lauf (R1) einordnen: Bei `0 parsed` ist die Phase `parse` nur Lesen, Dekodieren
+  und Hashen der Dateien. An einem synthetischen Projekt mit 9000 Dateien sind 0.3.5 und 0.3.6 im
+  Cache-Lauf gleich schnell; der Code des Cache-Laufs hat sich seit 0.3.5 nicht geändert.
+- `CAL0114` an einer Prozedur, deren Name mit `Try` beginnt, weist auf ein möglicherweise fehlendes
+  `[TryFunction]` hin.
+
+## 0.3.6 — Preview (10.12.2026)
+
+Testlauf von 0.3.5 am selben NAV-2016/2018-Export (Errors 219 → 48, Warnings 892 → 193). Alle Tests
+nutzen anonymisierte Minimalbeispiele aus dem Testbericht.
+
+**Wichtig für JSON-Konsumenten (seit 0.3.5):** `calcheck check --format json` enthält Infos nur noch
+mit `--show-info` oder `--severity info`. `summary` und Exit-Code zählen weiter alles. Wer Infos
+(`CAL9001`, `CC0001`, …) aus dem JSON liest, muss `--show-info` ergänzen.
+
+**Falsche Meldungen behoben**
+- `CAL0116`: `HASTABLECONNECTION`, `CHANGEUSERPASSWORD`, `SETUSERPASSWORD`, `DATAFILEINFORMATION`,
+  `COPYCOMPANY`, `LASTUSEDROWVERSION`, `MINIMUMACTIVEROWVERSION` und `DATABASE.` als Empfänger
+  (`DATABASE.USERSECURITYID`) sind bekannt (N1).
+- `CAL0116`: Das Argument von `Rec."SECURITYFILTERING"("SECURITYFILTERING")` wird nicht mehr als
+  undeklarierter Name gemeldet (N2).
+- `CAL0116`: Ein Name, der in derselben Prozedur schon als fehlendes Feld (`CAL0101`) gemeldet wurde,
+  wird unqualifiziert nicht noch einmal gemeldet (`Cmp2."Missing Fld" := "Missing Fld"`, N4).
+- `CAL9001`: In Query-Triggern sind die Spalten bekannt, ebenso `SETFILTER`/`SETRANGE` ohne
+  `CurrQuery.` (N7).
+
+**Fehlende Meldung behoben**
+- `CAL0105`: Der Rückfall auf die Systemfunktion bzw. Record-Methode gilt nur, wenn deren
+  Argumentzahl passt. `Clear(Txt, 1, 2)` neben `LOCAL PROCEDURE Clear(Rec; Other)` wird wieder
+  gemeldet (N3).
+
+**Ausgabe und Release**
+- JSON: Jeder Diagnostic-Eintrag hat dieselbe Schlüsselreihenfolge, ob frisch analysiert oder aus dem
+  Cache (N6).
+- `CHANGELOG.md` liegt jetzt neben den Release-Dateien, im npm-Paket und in der VSIX (N5).
+- Plattformmodell `baseline-0.11`: Der Cache wird einmal neu aufgebaut.
+
+**Offen**
+- Die zwei `CAL0114` an `TryCreate…` ohne `[TryFunction]` im Export: bitte gegen die Original-Quelle
+  prüfen.
+- Aufschlüsselung der partial-Coverage nach Konstrukten.
+
+## 0.3.5 — Preview (07.12.2026)
+
+Testlauf von 0.3.4 an einem großen NAV-2016/2018-Export (9100 Objekte). Alle Tests nutzen
+anonymisierte Minimalbeispiele aus dem Testbericht.
+
+**P1: Falsche Meldungen behoben**
+- `CAL0114`: Eine Prozedur mit `[TryFunction]` ohne Rückgabewert liefert implizit Boolean
+  (`IF TryDo(Rec) THEN`).
+- `CAL0010`: Der Parser kennt `FOREACH x IN Liste DO …`, Vergleiche als Elemente von `IN [...]`
+  (`TRUE IN [a = 1, b = 2]`) und Schlüsselwörter als Membernamen (`DateTimeKind.Local`). Eine leere
+  `;`-Zeile am Ende eines VAR-Blocks wird übersprungen. Nach einem Syntaxfehler gibt es pro Anweisung
+  nur noch eine Meldung, und ein `LOCAL` mitten in einer Anweisung beendet den Trigger nicht mehr: Der
+  Rest der Prozedur wird weiter geprüft.
+- Plattformmodell: Systemoptionstypen (`CLIENTTYPE::`, `TEXTENCODING::`, `DEFAULTLAYOUT::`,
+  `REPORTFORMAT::`, `TABLECONNECTIONTYPE::`, `OBJECTTYPE::`, `TRANSACTIONTYPE::`, `SECURITYFILTER::`
+  u. a.), `DEBUGGER`, `SESSION`, `TASKSCHEDULER`, `SID`, `DELETEENCRYPTIONKEY`, die Anweisung `BREAK`
+  sowie `SETASCENDING`/`GETASCENDING` und das gequotete `Rec."SECURITYFILTERING"(…)`.
+- Deklarationen: Query-Spalten als erstes Argument von `SETRANGE`, `SETFILTER`, `GETFILTER`,
+  `COLUMNCAPTION` usw. und als Member nach `READ`; `VariableName=` von XMLport-Knoten; die Parameter
+  `Index` und `Data` von `OnControlAddIn`; Report-Datenelemente mit leerer Namensspalte heißen wie ihre
+  Tabelle (bisher blieben sie unbekannt, und Feldprüfungen in Reports fielen weg).
+- `CAL0116` nennt bei `X::Member` die Option „Systemoptionstyp“ statt nur „Systemfunktion“ und rät
+  keinen ähnlichen Namen mehr (`IsClientType`).
+
+**P2**
+- `CAL0105`: Eine eigene Prozedur mit dem Namen einer Systemfunktion oder einer Methode bzw. Prozedur
+  des impliziten Records gewinnt nur noch bei passender Argumentzahl (`LOCAL PROCEDURE Clear()` und
+  `CLEAR(Txt)`; Page-Prozedur `AutofillQtyToReceive()` ruft die gleichnamige Tabellenprozedur). Nach
+  einer falschen Argumentzahl folgen keine `CAL0106`/`CAL0108` mehr. „An integer value“.
+- `CAL0001`: `]]` in eckig geklammerten Feldnamen (`[p_tag[alpha]]{0}]`), Key-Zeilen ohne Felder
+  (`{ No ; }`) und Objektköpfe in eckigen Klammern (`OBJECT [XMLport 50000 Name ]`).
+- `CC0002`: Unqualifizierte Record-Methoden (`IF FINDFIRST THEN;`, `IF INSERT THEN;`) gelten als
+  Seiteneffekt.
+
+**P3**
+- `CAL0102`: Systemtabellen von NAV 2013–2018 per Name (`"Aggregate Permission Set"` u. a.);
+  `Table0` bekommt eine eigene Meldung.
+- `CAL0006`: eine Meldung pro Zeile statt pro Zeichen.
+- `CC0001`/`QC0001`: Markervariablen wie `"+++ ISV +++"` sind ausgenommen.
+- CLI: Die JSON-Ausgabe enthält Infos nur noch mit `--show-info` bzw. `--severity info` (wie die
+  Textausgabe; `summary` zählt weiter alles). `CAL9001` erscheint einmal pro Datei und Name mit der
+  Anzahl. Die Reihenfolge der Diagnostics ist zwischen Läufen stabil. `--severity=error` geht auch.
+  docs/cli.md nennt die Zählweise der Positionen (Text ab 1, JSON ab 0).
+- `build`: `symbols.json` wird kompakt geschrieben (ohne Einrückung).
+- Plattformmodell `baseline-0.10`: Der Cache wird einmal neu aufgebaut.
+
+**Nicht umgesetzt**
+- `init` schlägt noch keine `platform.objects` vor.
+- Eine geänderte `calconfig.json` entwertet den Ergebnis-Cache weiterhin komplett.
+
 ## 0.3.4 — Preview (03.12.2026)
 
 Testlauf von 0.3.3 am echten Navision-4.0-SP3-Projekt. Alle Tests nutzen anonymisierte Minimalbeispiele.

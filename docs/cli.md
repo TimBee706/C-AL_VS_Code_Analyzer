@@ -37,7 +37,7 @@ Profiles for `--target`: `NAV40`, `NAV40SP3`, `NAV50`, `NAV50SP1` (Classic only)
 
 | Command | What it does | Writes |
 |---|---|---|
-| `init` | Propose and write `calconfig.json` (`--target`, `--encoding`, `--dry-run`). | `calconfig.json` (only if absent) |
+| `init` | Propose and write `calconfig.json` (`--target`, `--encoding`, `--preset`, `--dry-run`). | `calconfig.json` (only if absent) |
 | `doctor` | Check Node.js, configuration, sources, encoding, packages, write access. | nothing |
 | `check` | Analyse and report. The command for the edit → check loop. | declaration cache in `.calbuild/cache/` |
 | `build` | `check` + symbol packages (`.calpackages/`) + build report (`.calbuild/report.json`). | tool-owned folders |
@@ -62,15 +62,20 @@ Source files are never modified by any command.
 | `--no-baseline` | Ignore `analysis.baseline` and report every finding. |
 | `--no-cache` | Neither read nor write the declaration cache. |
 | `--require-config` | Exit 2 when the project has no `calconfig.json` instead of running in exploration mode. Recommended for gates. |
-| `--timings` | Print the wall time per phase (`start`, `cache-load`, `discover`, `parse`, `index`, `bind`, `cache-save`, `output`) to stderr. Output and exit code are unchanged. |
+| `--timings` | Print the wall time per phase (`start`, `cache-load`, `discover`, `parse`, `index`, `bind`, `cache-save`, `output`) to stderr, and for `check` a `work:` line: files read (MB), files not read because size and modification time match the declaration cache, declarations from the cache, files parsed, results reused, files bound (since 0.3.7); and a `parse phase:` line with the milliseconds spent reading, hashing, looking up the declaration cache, decoding and parsing (since 0.3.8). On a warm cache unchanged files are neither read nor decoded (`0 parsed`); a file whose size, modification and change time are unchanged is not even read (0.3.8; change time since 0.3.9). `--no-cache` forces a full run. Output and exit code are unchanged. |
+| `--coverage-detail` | Text output: list what the coverage counters consist of, per construct (since 0.3.9). JSON always has `coverage.breakdown`. |
 | `--warnings-as-errors` | Fail the gate on warnings (severities stay unchanged). |
 | `--strict-coverage` | Fail the gate when coverage is partial. |
-| `--show-info` | Same as `--severity info`. |
+| `--show-info` | Same as `--severity info`. Applies to text and JSON (since 0.3.5). |
 | `--timeout <seconds>` | Abort `check`, `symbols`, `build` or `rebuild` after this time (exit 4). Not accepted by `watch` (exit 2, since 0.3.3). |
-| `--target`, `--encoding`, `--dry-run` | `init` options. |
+| `--target`, `--encoding`, `--preset`, `--dry-run` | `init` options. `--preset gate-strict` sets up a project for agent and CI gates (see below). |
 | `--output <file>` | `baseline`: file to write. |
 
-`--severity`, `--filter` and `--rule` only change **what is printed**. The exit code and the
+Options also accept the form `--severity=error`.
+
+`--severity`, `--filter` and `--rule` only change **what is printed**, in text and in JSON. Without
+`--show-info` or `--severity info` neither output contains infos (since 0.3.5; before, JSON always held
+them). The exit code and the
 `summary` counters always cover the whole checked scope, so a filter can never turn a failing gate
 into a passing one.
 
@@ -87,7 +92,11 @@ Profile: NAV40SP3 · Files: 5270 discovered, 5270 parsed · Objects: 5270
 Coverage: partial · ...
 ```
 
-Lines and columns are one-based. With `--format json` stdout holds one document:
+Lines and columns are **one-based** in the text output. `CAL9001` (name not resolved by the model)
+is printed once per file and name; the first occurrence says how often the name occurs in the file.
+Diagnostics are sorted by file, position, rule and message, so two runs over the same files print
+the same order. With `--format json` stdout holds one document; its ranges are **zero-based** like
+LSP ranges (add 1 for the editor's line and column):
 
 ```jsonc
 {
@@ -108,7 +117,7 @@ Lines and columns are one-based. With `--format json` stdout holds one document:
 }
 ```
 
-With output filters the JSON also contains `"shown"` (number of diagnostics after filtering). A failed
+The JSON also contains `"shown"` (number of diagnostics after filtering and after merging `CAL9001`). A failed
 gate carries `"gateReasons"`, e.g. `["3 warning(s) with warnings-as-errors"]`; the text output prints the
 same as `Gate failed: …`.
 
@@ -121,6 +130,15 @@ same as `Gate failed: …`.
 | `2` | Configuration, I/O or tool error (`calconfig.json`, ruleset, unknown `--files`, `sources.include` matches no file, `analysis.baseline` file missing, no `calconfig.json` with `--require-config`). | Fix the configuration; **not** the C/AL code. `calcheck doctor` helps. |
 | `3` | Blocked policy action (e.g. output folder not owned by the tool). | Check the paths. |
 | `4` | Cancelled or `--timeout` reached. | Re-run, longer timeout. |
+| `134` | Node.js ran out of memory (not a calcheck exit code). | Should not happen since 0.3.9 (a cold run of 9000 files / 250 MB needs about 0.5 GB heap). Report it; as a workaround start Node with `--max-old-space-size=4096`. |
+
+### Gates: the `gate-strict` preset (0.3.9)
+
+By default an undeclared name in a table or codeunit (`CAL0116`, or `CAL0115` with a typo
+suggestion) is a warning: the platform model might lack a system function. For agent and CI gates set
+`"analysis": { "preset": "gate-strict" }` (or `calcheck init --preset gate-strict`): both rules become
+errors, so the gate fails. The optional cops keep their `legacy-safe` actions. A ruleset entry still
+wins over the preset. `calcheck rules CAL0116` shows the effective action and its source.
 
 ## Fast checks of changed files
 
@@ -129,15 +147,18 @@ first run. The cache `.calbuild/cache/declarations.json` makes the following run
 
 1. Run `calcheck check` (or `build`) once. It fills the cache with the declarations and the results
    of every file.
-2. **Full check again:** files that did not change keep their last result as long as no declaration
-   of the project changed (fields, procedures and their signatures, variables, object properties).
-   Editing a procedure body therefore only re-checks that file; changing a signature re-checks
-   everything. The result is the same as with `--no-cache`.
+2. **Full check again:** files that did not change keep their last result as long as none of the
+   declarations they look up changed (since 0.3.9; before, any declaration of the project). Editing a
+   procedure body only re-checks that file; renaming a field re-checks the table and the files that
+   use it. The result is the same as with `--no-cache`. A file whose size, modification time and
+   change time (set by the file system on every write) equal the cached values is not read at all.
 3. **`calcheck check --files <changed files>`** checks only these files; declarations of the other
    files come from the cache (files that changed on disk are parsed again automatically). The result
    contains `coverage.filesChecked`.
 
-The cache is safe to delete at any time; `--no-cache` disables it.
+The cache is safe to delete at any time; `--no-cache` disables it. The VS Code extension (language
+server) reads and writes the same cache since 0.3.9: after one `calcheck check` the editor starts in
+seconds on large exports, and an edit re-checks only the changed file and its dependents.
 
 ## Less noise: rules, baseline, platform objects
 
@@ -190,7 +211,7 @@ Keep CRLF line endings and the code page when editing exports.
   "packages": { "directory": ".calpackages" },
   "build": { "directory": ".calbuild", "warningsAsErrors": false, "strictCoverage": false },
   "analysis": {
-    "preset": "legacy-safe",           // legacy-safe | recommended | strict (optional cops)
+    "preset": "legacy-safe",           // legacy-safe | recommended | strict (optional cops) | gate-strict
     "enabled": true,
     "analyzers": ["CALCodeCop", "CALQualityCop"],
     "ruleset": "cal.ruleset.json",     // optional

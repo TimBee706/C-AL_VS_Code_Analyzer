@@ -52,7 +52,7 @@ describe('rules: live and CLI identical, ruleset changes re-analyse', () => {
   const file = () => norm(path.join(root, 'Objects', 'COD60000.TXT'));
   const lspSet = () => (latest.get(file())?.diagnostics ?? []).map((d) => `${d.code}:${['', 'error', 'warning', 'info', 'hint'][d.severity]}:${d.range.start.line}:${d.range.start.character}`).sort();
   const cliSet = () => {
-    const r = spawnSync(process.execPath, [CLI, 'check', '--project', root, '--format', 'json'], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [CLI, 'check', '--project', root, '--format', 'json', '--show-info'], { encoding: 'utf8' });
     const json = JSON.parse(r.stdout) as { diagnostics: { id: string; severity: string; file: string; range: { start: { line: number; character: number } } }[] };
     return json.diagnostics
       .filter((d) => d.file === 'Objects/COD60000.TXT' && d.severity !== 'hidden')
