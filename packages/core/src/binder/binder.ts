@@ -990,7 +990,9 @@ export class Binder {
     const t = this.visitValue(e, scope, globals);
     if (t.noValue && !statement) {
       // L5: `IF Proc THEN`, `x := Proc;` with a procedure that has no return value
-      this.report('CAL0114', 'warning', 'core', `Procedure '${t.noValue}' has no return value and cannot be used in an expression.`, e);
+      // `IF NOT TryCreateX THEN` on a procedure without [TryFunction] (0.3.6: two cases in a NAV 2018 export)
+      const tryHint = /^try/i.test(t.noValue) ? ` Its name suggests a [TryFunction]: check whether the attribute is missing in the export or in the original object.` : '';
+      this.report('CAL0114', 'warning', 'core', `Procedure '${t.noValue}' has no return value and cannot be used in an expression.${tryHint}`, e);
     }
     return t;
   }

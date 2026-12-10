@@ -1,6 +1,6 @@
 # Kompatibilitätsmatrix
 
-Stand: 10.12.2026 (Version 0.3.6 Preview). Statuswerte nach Plan §3.2: `planned` · `experimental` ·
+Stand: 10.12.2026 (Version 0.3.7 Preview). Statuswerte nach Plan §3.2: `planned` · `experimental` ·
 `tested` · `verified`. Ein Status wird nur mit dokumentierten Fixtures/Tests angehoben.
 
 **Kein Profil ist `tested` oder `verified`.** Alle Funktionsbereiche sind implementiert und mit

@@ -70,6 +70,20 @@ export interface ProjectAnalysis {
   targetProfile: string;
   /** Rule catalogue with effective actions for this project (S06). */
   rules: RuleInfo[];
+  /** Work counters of this run (`calcheck --timings`, 0.3.6): where a cached run spends its time. */
+  stats: AnalysisStats;
+}
+
+export interface AnalysisStats {
+  filesRead: number;
+  bytesRead: number;
+  /** Files whose declarations came from the declaration cache. */
+  declarationsFromCache: number;
+  /** Files whose export text was parsed in this run. */
+  filesParsed: number;
+  /** Checked files whose diagnostics were reused from the cache (no binding). */
+  resultsReused: number;
+  filesBound: number;
 }
 
 export interface AnalyzeOptions {
@@ -379,8 +393,10 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   const root = path.resolve(opts.root);
   const loaded = opts.loaded ?? loadConfig(root);
   const { config } = loaded;
+  const stats: AnalysisStats = { filesRead: 0, bytesRead: 0, declarationsFromCache: 0, filesParsed: 0, resultsReused: 0, filesBound: 0 };
   const parseInto = (fa: FileAnalysis, rawBytes: Buffer | undefined) => {
     const file = fa.file;
+    stats.filesParsed++;
     const parse = opts.parseCache ? opts.parseCache.parse(`${PLATFORM_MODEL_VERSION}:${file.overlay ? 'utf16' : config.sources.encoding}:${file.hash}`, file.text) : parseExport(file.text);
     fa.parse = parse;
     fa.diagnostics = parse.diagnostics.map((pd) => fileDiagnostic(file, pd));
@@ -413,6 +429,8 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
         const size = statSync(d.absolutePath).size;
         if (size > MAX_FILE_BYTES) throw new Error(`File is larger than ${MAX_FILE_BYTES} bytes.`);
         rawBytes = readFileSync(d.absolutePath);
+        stats.filesRead++;
+        stats.bytesRead += rawBytes.length;
         file = sourceFileFromBytes(rawBytes, { uri: uriFor(d.absolutePath), path: d.absolutePath, relativePath: d.relativePath, encoding: config.sources.encoding });
       }
     } catch (e) {
@@ -430,6 +448,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
       const hit = opts.declarationCache.get(d.relativePath, file.hash, file.uri);
       // unchanged file: declarations from the cache; a checked file may also reuse its last result
       if (hit && (!checked || hit.result)) {
+        stats.declarationsFromCache++;
         files.push({ file, objects: [], cachedObjects: hit.objects, diagnostics: [], extractionGap: hit.extractionGap, checked, reuse: checked ? hit.result : undefined, rawBytes } as Pending);
         continue;
       }
@@ -492,6 +511,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     if (reuse.sig === sig && !dupUris.has(fa.file.uri)) {
       fa.diagnostics = reuse.diagnostics;
       fa.reused = reuse.cov;
+      stats.resultsReused++;
     } else {
       // declarations come from the cache (same content); parse now for binding
       const ex = fa.extractionGap;
@@ -542,6 +562,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     await slice();
     const binder = new Binder(fa.file, fa.parse!.objects[0], sym, index);
     fa.bind = binder.bind();
+    stats.filesBound++;
     fa.diagnostics.push(...fa.bind.diagnostics);
     bound++;
   }
@@ -646,5 +667,5 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     }
   }
   opts.parseCache?.prune();
-  return { root, loaded, files, index, diagnostics, coverage, snapshotId, targetProfile, rules };
+  return { root, loaded, files, index, diagnostics, coverage, snapshotId, targetProfile, rules, stats };
 }

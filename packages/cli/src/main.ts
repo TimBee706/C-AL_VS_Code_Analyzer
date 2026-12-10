@@ -619,6 +619,7 @@ async function run(argv: string[]): Promise<number> {
   const gate = { warningsAsErrors: o.warningsAsErrors, strictCoverage: o.strictCoverage };
   // --timings: wall time per phase on stderr, to see where a run spends its time.
   const marks: [string, number][] = [['start', performance.now()]];
+  let runStats: { filesRead: number; bytesRead: number; declarationsFromCache: number; filesParsed: number; resultsReused: number; filesBound: number } | undefined;
   const mark = (phase: string) => {
     if (o.timings && marks[marks.length - 1][0] !== phase) marks.push([phase, performance.now()]);
   };
@@ -627,6 +628,12 @@ async function run(argv: string[]): Promise<number> {
       marks.push(['end', performance.now()]);
       const parts = marks.slice(0, -1).map(([n, t], i) => `${n} ${Math.round(marks[i + 1][1] - t)} ms`);
       process.stderr.write(`timings: ${parts.join(', ')}; total ${Math.round(marks[marks.length - 1][1] - marks[0][1])} ms\n`);
+      if (runStats) {
+        const s = runStats;
+        process.stderr.write(
+          `work: ${s.filesRead} file(s) read (${(s.bytesRead / 1048576).toFixed(1)} MB), ${s.declarationsFromCache} from the declaration cache, ${s.filesParsed} parsed, ${s.resultsReused} result(s) reused, ${s.filesBound} bound\n`,
+        );
+      }
     });
   }
   const onProgress = (p: { phase: string; done: number; total: number }) => {
@@ -683,6 +690,7 @@ async function run(argv: string[]): Promise<number> {
 
     if (o.command === 'check') {
       const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, only, declarationCache: cache, ignoreBaseline: o.noBaseline });
+      runStats = analysis.stats;
       mark('cache-save');
       cache?.save();
       mark('output');

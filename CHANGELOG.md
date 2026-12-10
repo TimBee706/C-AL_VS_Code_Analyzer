@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.7 — Preview (10.12.2026)
+
+Testlauf von 0.3.6 am selben NAV-2016/2018-Export: 48 Errors und 182 Warnings, nach Prüfung keine
+False Positives mehr unter Errors und Warnings.
+
+**Wichtig für JSON-Konsumenten (seit 0.3.5):** `--format json` enthält Infos nur mit `--show-info`.
+
+- `--timings` zeigt bei `check` zusätzlich eine Zeile `work:` mit gelesenen Dateien (MB), Treffern
+  im Deklarations-Cache, geparsten, wiederverwendeten und gebundenen Dateien. Damit lässt sich ein
+  langsamer Cache-Lauf (R1) einordnen: Bei `0 parsed` ist die Phase `parse` nur Lesen, Dekodieren
+  und Hashen der Dateien. An einem synthetischen Projekt mit 9000 Dateien sind 0.3.5 und 0.3.6 im
+  Cache-Lauf gleich schnell; der Code des Cache-Laufs hat sich seit 0.3.5 nicht geändert.
+- `CAL0114` an einer Prozedur, deren Name mit `Try` beginnt, weist auf ein möglicherweise fehlendes
+  `[TryFunction]` hin.
+
 ## 0.3.6 — Preview (10.12.2026)
 
 Testlauf von 0.3.5 am selben NAV-2016/2018-Export (Errors 219 → 48, Warnings 892 → 193). Alle Tests

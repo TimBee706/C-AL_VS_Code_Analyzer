@@ -151,4 +151,13 @@ describe('0.3.6: findings of the 0.3.5 run', () => {
     const a = await analyse({ 'QUE50000.txt': q });
     expect(found(a, 'QUE50000.txt', true)).toEqual([]);
   });
+
+  it('CAL0114 on a Try… procedure without [TryFunction] points at the missing attribute', async () => {
+    const a = await analyse({
+      'COD50001.txt': codeunit(50001, '            X@1000 : Integer;', '            IF NOT TryCreateX THEN\n              EXIT;', '    LOCAL PROCEDURE TryCreateX@2();\n    BEGIN\n    END;\n'),
+    });
+    expect(found(a, 'COD50001.txt')).toEqual([
+      "CAL0114: Procedure 'TryCreateX' has no return value and cannot be used in an expression. Its name suggests a [TryFunction]: check whether the attribute is missing in the export or in the original object.",
+    ]);
+  });
 });

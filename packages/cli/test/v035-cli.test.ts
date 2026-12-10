@@ -83,4 +83,11 @@ describe('calcheck 0.3.5: output of large projects', () => {
     expect(diags(cached)).toBe(diags(fresh));
     expect(run(['--no-cache'])).toBe(run([]));
   });
+
+  it('0.3.6: --timings reports the work of the run (files read, cache hits, parsed, bound)', () => {
+    const root = project();
+    calcheck(['check', '--project', root]);
+    const r = calcheck(['check', '--project', root, '--timings']);
+    expect(r.stderr).toMatch(/work: 1 file\(s\) read \([\d.]+ MB\), 1 from the declaration cache, 0 parsed, 1 result\(s\) reused, 0 bound/);
+  });
 });
