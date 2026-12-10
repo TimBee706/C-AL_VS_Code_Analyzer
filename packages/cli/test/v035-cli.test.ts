@@ -73,4 +73,14 @@ describe('calcheck 0.3.5: output of large projects', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/'Mystery' .*\(3 occurrences in this file; the first is shown\)/);
   });
+
+  it('0.3.6: the JSON of a fresh run and of a cached run is identical, key order included', () => {
+    const root = project();
+    const run = (extra: string[]) => JSON.stringify(JSON.parse(calcheck(['check', '--project', root, '--format', 'json', '--show-info', ...extra]).stdout).diagnostics);
+    const fresh = calcheck(['check', '--project', root, '--format', 'json', '--show-info']).stdout; // writes the cache
+    const cached = calcheck(['check', '--project', root, '--format', 'json', '--show-info']).stdout;
+    const diags = (out: string) => out.slice(out.indexOf('"diagnostics"'), out.indexOf('"coverage"'));
+    expect(diags(cached)).toBe(diags(fresh));
+    expect(run(['--no-cache'])).toBe(run([]));
+  });
 });

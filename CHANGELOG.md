@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.6 — Preview (10.12.2026)
+
+Testlauf von 0.3.5 am selben NAV-2016/2018-Export (Errors 219 → 48, Warnings 892 → 193). Alle Tests
+nutzen anonymisierte Minimalbeispiele aus dem Testbericht.
+
+**Wichtig für JSON-Konsumenten (seit 0.3.5):** `calcheck check --format json` enthält Infos nur noch
+mit `--show-info` oder `--severity info`. `summary` und Exit-Code zählen weiter alles. Wer Infos
+(`CAL9001`, `CC0001`, …) aus dem JSON liest, muss `--show-info` ergänzen.
+
+**Falsche Meldungen behoben**
+- `CAL0116`: `HASTABLECONNECTION`, `CHANGEUSERPASSWORD`, `SETUSERPASSWORD`, `DATAFILEINFORMATION`,
+  `COPYCOMPANY`, `LASTUSEDROWVERSION`, `MINIMUMACTIVEROWVERSION` und `DATABASE.` als Empfänger
+  (`DATABASE.USERSECURITYID`) sind bekannt (N1).
+- `CAL0116`: Das Argument von `Rec."SECURITYFILTERING"("SECURITYFILTERING")` wird nicht mehr als
+  undeklarierter Name gemeldet (N2).
+- `CAL0116`: Ein Name, der in derselben Prozedur schon als fehlendes Feld (`CAL0101`) gemeldet wurde,
+  wird unqualifiziert nicht noch einmal gemeldet (`Cmp2."Missing Fld" := "Missing Fld"`, N4).
+- `CAL9001`: In Query-Triggern sind die Spalten bekannt, ebenso `SETFILTER`/`SETRANGE` ohne
+  `CurrQuery.` (N7).
+
+**Fehlende Meldung behoben**
+- `CAL0105`: Der Rückfall auf die Systemfunktion bzw. Record-Methode gilt nur, wenn deren
+  Argumentzahl passt. `Clear(Txt, 1, 2)` neben `LOCAL PROCEDURE Clear(Rec; Other)` wird wieder
+  gemeldet (N3).
+
+**Ausgabe und Release**
+- JSON: Jeder Diagnostic-Eintrag hat dieselbe Schlüsselreihenfolge, ob frisch analysiert oder aus dem
+  Cache (N6).
+- `CHANGELOG.md` liegt jetzt neben den Release-Dateien, im npm-Paket und in der VSIX (N5).
+- Plattformmodell `baseline-0.11`: Der Cache wird einmal neu aufgebaut.
+
+**Offen**
+- Die zwei `CAL0114` an `TryCreate…` ohne `[TryFunction]` im Export: bitte gegen die Original-Quelle
+  prüfen.
+- Aufschlüsselung der partial-Coverage nach Konstrukten.
+
 ## 0.3.5 — Preview (07.12.2026)
 
 Testlauf von 0.3.4 an einem großen NAV-2016/2018-Export (9100 Objekte). Alle Tests nutzen

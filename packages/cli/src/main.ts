@@ -252,8 +252,27 @@ function outputFilter(o: Options): (d: BuildResult['diagnostics'][number]) => bo
  */
 function filteredJson(result: BuildResult, o: Options): BuildResult & { shown?: number } {
   const keep = outputFilter(o);
-  const diagnostics = aggregateCoverage(result.diagnostics.filter(keep));
+  const diagnostics = aggregateCoverage(result.diagnostics.filter(keep)).map(canonicalDiagnostic);
   return { ...result, diagnostics, shown: diagnostics.length };
+}
+
+const DIAGNOSTIC_KEYS = ['id', 'category', 'severity', 'message', 'uri', 'file', 'range', 'confidence', 'helpUri', 'relatedInformation'];
+
+/**
+ * Same key order for every diagnostic, whether it was analysed now or read from the cache: the JSON
+ * of two runs over the same files is byte-identical apart from timestamps (0.3.6).
+ */
+function canonicalDiagnostic<T extends object>(d: T): T {
+  const src = d as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const keys = [...DIAGNOSTIC_KEYS.filter((k) => k in src), ...Object.keys(src).filter((k) => !DIAGNOSTIC_KEYS.includes(k)).sort()];
+  for (const k of keys) if (src[k] !== undefined) out[k] = k === 'range' ? canonicalRange(src[k]) : src[k];
+  return out as T;
+}
+
+function canonicalRange(r: unknown): unknown {
+  const x = r as { start: { line: number; character: number }; end: { line: number; character: number } };
+  return { start: { line: x.start.line, character: x.start.character }, end: { line: x.end.line, character: x.end.character } };
 }
 
 /**

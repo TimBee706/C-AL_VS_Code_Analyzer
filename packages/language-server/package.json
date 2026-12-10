@@ -1,6 +1,6 @@
 {
   "name": "@cal-workbench/language-server",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "private": true,
   "description": "C/AL Workbench language server (LSP) on top of the shared analysis core.",
   "license": "MIT",
@@ -9,7 +9,7 @@
     "dist"
   ],
   "dependencies": {
-    "@cal-workbench/core": "0.3.5",
+    "@cal-workbench/core": "0.3.6",
     "vscode-languageserver": "11.0.0",
     "vscode-languageserver-textdocument": "1.0.16",
     "vscode-uri": "3.2.0"

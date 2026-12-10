@@ -5,7 +5,7 @@
  * names are therefore reported as coverage, not as errors, until the model reaches `tested`.
  */
 
-export const PLATFORM_MODEL_VERSION = 'baseline-0.10';
+export const PLATFORM_MODEL_VERSION = 'baseline-0.11';
 
 /** Record data type methods (union over NAV 2009–2018). */
 export const RECORD_METHODS = new Set([
@@ -78,6 +78,27 @@ export const GLOBAL_FUNCTIONS = new Set([
   // 0.3.5: NAV 2013–2018 functions, namespaces and the BREAK statement found on a large NAV 2016 export
   'BREAK', 'DEBUGGER', 'SESSION', 'TASKSCHEDULER', 'NAVAPP', 'PRODUCTNAME', 'COMPANYPROPERTY', 'SID',
   'DELETEENCRYPTIONKEY', 'EXPORTDATA', 'IMPORTDATA', 'GETDOCUMENTURL', 'SENDTRACETAG', 'GETEXECUTIONCONTEXT',
+  // 0.3.6: user, company and connection functions; DATABASE as receiver (DATABASE.USERSECURITYID)
+  'HASTABLECONNECTION', 'CHANGEUSERPASSWORD', 'SETUSERPASSWORD', 'DATAFILEINFORMATION', 'COPYCOMPANY',
+  'LASTUSEDROWVERSION', 'MINIMUMACTIVEROWVERSION', 'DATABASE',
+]);
+
+/**
+ * Argument count [min, max] of system functions, used only to decide whether a call with the
+ * name of an own procedure can be the system function (0.3.6). Functions not listed are not checked.
+ */
+export const GLOBAL_FUNCTION_ARITY: ReadonlyMap<string, readonly [number, number]> = new Map<string, readonly [number, number]>([
+  ['ABS', [1, 1]], ['CALCDATE', [1, 2]], ['CLEAR', [1, 1]], ['CLEARALL', [0, 0]], ['CLOSINGDATE', [1, 1]],
+  ['COMMIT', [0, 0]], ['COMPANYNAME', [0, 0]], ['CONFIRM', [1, Infinity]], ['CONVERTSTR', [3, 3]],
+  ['COPYSTR', [2, 3]], ['CREATEDATETIME', [2, 2]], ['CREATEGUID', [0, 0]], ['CURRENTDATETIME', [0, 0]],
+  ['DATE2DMY', [2, 2]], ['DATE2DWY', [2, 2]], ['DELCHR', [1, 3]], ['DELSTR', [2, 3]], ['DMY2DATE', [1, 3]],
+  ['DT2DATE', [1, 1]], ['DT2TIME', [1, 1]], ['DWY2DATE', [1, 3]], ['ERROR', [1, Infinity]], ['EVALUATE', [2, 3]],
+  ['FORMAT', [1, 3]], ['GUIALLOWED', [0, 0]], ['INCSTR', [1, 1]], ['INSSTR', [3, 3]], ['ISNULLGUID', [1, 1]],
+  ['LOWERCASE', [1, 1]], ['MAXSTRLEN', [1, 1]], ['MESSAGE', [1, Infinity]], ['NORMALDATE', [1, 1]],
+  ['PADSTR', [2, 3]], ['POWER', [2, 2]], ['RANDOM', [1, 1]], ['RANDOMIZE', [0, 1]], ['ROUND', [1, 3]],
+  ['SELECTSTR', [2, 2]], ['SLEEP', [1, 1]], ['STRCHECKSUM', [1, 3]], ['STRLEN', [1, 1]], ['STRMENU', [1, 3]],
+  ['STRPOS', [2, 2]], ['STRSUBSTNO', [1, Infinity]], ['TIME', [0, 0]], ['TODAY', [0, 0]], ['UPPERCASE', [1, 1]],
+  ['USERID', [0, 0]], ['WORKDATE', [0, 1]], ['COPYARRAY', [3, 4]], ['COMPRESSARRAY', [1, 1]], ['ARRAYLEN', [1, 2]],
 ]);
 
 /**

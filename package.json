@@ -1,7 +1,7 @@
 {
   "name": "cal-workbench",
   "private": true,
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "C/AL Workbench: database-free static analysis and language services for C/AL text exports (Dynamics NAV RTC generation).",
   "license": "MIT",
   "repository": {
