@@ -21,6 +21,7 @@ describe('language server: multi-root and file events', () => {
   let rootA: string;
   let rootB: string;
   const latest = new Map<string, Published>();
+  const finished = new Set<string>();
 
   const waitFor = async (what: string, pred: () => boolean, timeoutMs = 10000) => {
     const start = Date.now();
@@ -37,6 +38,7 @@ describe('language server: multi-root and file events', () => {
     proc = spawn(process.execPath, [SERVER, '--stdio'], { stdio: ['pipe', 'pipe', 'inherit'] });
     conn = createMessageConnection(new StreamMessageReader(proc.stdout!), new StreamMessageWriter(proc.stdin!));
     conn.onNotification('textDocument/publishDiagnostics', (p: Published) => latest.set(norm(URI.parse(p.uri).fsPath), p));
+    conn.onNotification('calWorkbench/analysisFinished', (p: { root: string }) => finished.add(norm(p.root)));
     conn.onNotification('window/logMessage', () => undefined);
     conn.onRequest('client/registerCapability', () => null);
     conn.listen();
@@ -59,9 +61,10 @@ describe('language server: multi-root and file events', () => {
   });
 
   it('analyses each folder as its own project: equal ids are not duplicates', async () => {
-    await waitFor('both projects analysed', () => !!diags(rootA, 'Codeunits/COD50000.TXT') && !!diags(rootB, 'Codeunits/COD50000.TXT'));
-    expect(diags(rootA, 'Codeunits/COD50000.TXT')).toEqual([]);
-    expect(diags(rootB, 'Codeunits/COD50000.TXT')).toEqual([]);
+    // 0.3.9: files without findings get no (empty) publish on startup
+    await waitFor('both projects analysed', () => finished.has(norm(rootA)) && finished.has(norm(rootB)));
+    expect(diags(rootA, 'Codeunits/COD50000.TXT') ?? []).toEqual([]);
+    expect(diags(rootB, 'Codeunits/COD50000.TXT') ?? []).toEqual([]);
     expect([...latest.values()].flatMap((p) => p.diagnostics).some((d) => d.code === 'CAL0004')).toBe(false);
   });
 
@@ -80,7 +83,7 @@ describe('language server: multi-root and file events', () => {
     await conn.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: URI.file(table).toString(), type: 3 }] });
     await waitFor('CAL0102 in codeunit of A', () => (diags(rootA, 'Codeunits/COD50000.TXT') ?? []).some((d) => d.code === 'CAL0102'));
     // project B is unaffected
-    expect(diags(rootB, 'Codeunits/COD50000.TXT')).toEqual([]);
+    expect(diags(rootB, 'Codeunits/COD50000.TXT') ?? []).toEqual([]);
   });
 
   it('a broken calconfig.json is reported on the file itself', async () => {

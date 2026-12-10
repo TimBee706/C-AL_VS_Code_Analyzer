@@ -19,6 +19,7 @@ describe('language server (S01: Problems, definition, hover; J2 overlays)', () =
   let conn: MessageConnection;
   let root: string;
   const latest = new Map<string, PublishedDiagnostics>();
+  let finished = 0;
   const waiters: (() => void)[] = [];
 
   const waitFor = async (pred: () => boolean, timeoutMs = 10000) => {
@@ -38,6 +39,10 @@ describe('language server (S01: Problems, definition, hover; J2 overlays)', () =
     conn = createMessageConnection(new StreamMessageReader(proc.stdout!), new StreamMessageWriter(proc.stdin!));
     conn.onNotification('textDocument/publishDiagnostics', (p: PublishedDiagnostics) => {
       latest.set(norm(URI.parse(p.uri).fsPath), p);
+      waiters.splice(0).forEach((w) => w());
+    });
+    conn.onNotification('calWorkbench/analysisFinished', () => {
+      finished++;
       waiters.splice(0).forEach((w) => w());
     });
     conn.onNotification('window/logMessage', () => undefined);
@@ -63,9 +68,10 @@ describe('language server (S01: Problems, definition, hover; J2 overlays)', () =
   const cuUri = () => URI.file(path.join(root, 'Codeunits/COD50000.TXT')).toString();
 
   it('publishes diagnostics for the whole project on startup (no errors in the clean fixture)', async () => {
-    await waitFor(() => latest.has(cuPath()) && latest.has(pagePath()));
-    expect(latest.get(cuPath())!.diagnostics).toEqual([]);
-    expect(latest.get(pagePath())!.diagnostics).toEqual([]); // S03: page declarations are extracted; no code to report
+    // 0.3.9: files without findings get no (empty) publish on startup
+    await waitFor(() => finished > 0);
+    expect(latest.get(cuPath())?.diagnostics ?? []).toEqual([]);
+    expect(latest.get(pagePath())?.diagnostics ?? []).toEqual([]); // S03: page declarations are extracted; no code to report
   });
 
   it('go to definition on Customer.Name navigates to the field in the table', async () => {

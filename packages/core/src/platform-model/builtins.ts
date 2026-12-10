@@ -5,7 +5,7 @@
  * names are therefore reported as coverage, not as errors, until the model reaches `tested`.
  */
 
-export const PLATFORM_MODEL_VERSION = 'baseline-0.11';
+export const PLATFORM_MODEL_VERSION = 'baseline-0.12';
 
 /** Record data type methods (union over NAV 2009–2018). */
 export const RECORD_METHODS = new Set([
@@ -159,6 +159,13 @@ export const RECORD_METHOD_ARITY: ReadonlyMap<string, readonly [number, number]>
   ['FIND', [0, 1]],
   ['NEXT', [0, 1]],
   ['DELETE', [0, 1]],
+  ['INSERT', [0, 1]],
+  ['SETRECFILTER', [0, 0]],
+  ['CLEARMARKS', [0, 0]],
+  ['MARKEDONLY', [0, 1]],
+  ['MARK', [0, 1]],
+  ['LOCKTABLE', [0, 2]],
+  ['COPY', [1, 2]],
   ['DELETEALL', [0, 1]],
   ['MODIFY', [0, 1]],
   ['TABLENAME', [0, 0]],
@@ -185,3 +192,20 @@ export const OBJECT_VARIABLE_METHODS: Readonly<Record<'Page' | 'Report' | 'XMLpo
   Query: new Set(['OPEN', 'READ', 'CLOSE', 'SETFILTER', 'SETRANGE', 'GETFILTER', 'GETFILTERS', 'SAVEASXML', 'SAVEASCSV', 'TOPNUMBEROFROWS', 'COLUMNCAPTION', 'COLUMNNAME', 'COLUMNNO', 'SECURITYFILTERING']),
   Dataport: new Set(['RUN', 'RUNMODAL', 'IMPORT', 'FILENAME', 'SETTABLEVIEW', 'BREAK', 'QUIT', 'SKIP']),
 };
+
+/** Methods of complex simple types, by type name (0.3.9, B12). Names only; arguments are not checked. */
+export const SIMPLE_TYPE_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['DIALOG', new Set(['OPEN', 'UPDATE', 'CLOSE', 'INPUT', 'HIDESUBSEQUENTDIALOGS', 'LOGERROR'])],
+  [
+    'FILE',
+    new Set([
+      'OPEN', 'CLOSE', 'CREATE', 'READ', 'WRITE', 'SEEK', 'POS', 'LEN', 'TRUNC', 'TEXTMODE', 'WRITEMODE', 'QUERYREPLACE',
+      'CREATEINSTREAM', 'CREATEOUTSTREAM', 'CREATETEMPFILE', 'NAME', 'RENAME', 'ERASE', 'EXISTS', 'COPY', 'GETSTAMP',
+      'SETSTAMP', 'ISPATHTEMPORARY', 'UPLOAD', 'DOWNLOAD', 'UPLOADINTOSTREAM', 'DOWNLOADFROMSTREAM', 'VIEW',
+      'VIEWFROMSTREAM', 'ENVIRONMENT', 'CLIENTTEMPFILENAME',
+    ]),
+  ],
+  ['BIGTEXT', new Set(['ADDTEXT', 'GETSUBTEXT', 'LENGTH', 'READ', 'TEXTPOS', 'WRITE'])],
+  ['INSTREAM', new Set(['READ', 'READTEXT', 'EOS'])],
+  ['OUTSTREAM', new Set(['WRITE', 'WRITETEXT'])],
+]);

@@ -105,8 +105,10 @@
           "enum": [
             "legacy-safe",
             "recommended",
-            "strict"
-          ]
+            "strict",
+            "gate-strict"
+          ],
+          "description": "Optional cop actions (legacy-safe, recommended, strict). gate-strict: cops as legacy-safe, undeclared names (CAL0115, CAL0116) are errors."
         },
         "enabled": {
           "type": "boolean",

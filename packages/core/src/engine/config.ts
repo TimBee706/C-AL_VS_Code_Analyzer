@@ -14,7 +14,7 @@ export interface CalConfig {
   sources: { include: string[]; exclude: string[]; encoding: ConfigEncoding };
   packages: { directory: string };
   build: { directory: string; warningsAsErrors: boolean; strictCoverage: boolean };
-  analysis: { preset: 'legacy-safe' | 'recommended' | 'strict'; enabled: boolean; analyzers: string[]; ruleset: string | null; baseline: string | null };
+  analysis: { preset: 'legacy-safe' | 'recommended' | 'strict' | 'gate-strict'; enabled: boolean; analyzers: string[]; ruleset: string | null; baseline: string | null };
   /** Objects and functions that exist in the database/platform but not in the export (0.2). */
   platform: { objects: ExternalObjectDecl[]; functions: string[] };
 }
@@ -160,7 +160,7 @@ export function validateConfig(raw: unknown): { config: CalConfig; problems: Con
         else config.analysis.baseline = a.baseline as string | null;
       }
       if (a.preset !== undefined) {
-        if (a.preset !== 'legacy-safe' && a.preset !== 'recommended' && a.preset !== 'strict') problems.push({ path: 'analysis.preset', message: `Unknown preset ${JSON.stringify(a.preset)}; expected legacy-safe, recommended or strict.` });
+        if (a.preset !== 'legacy-safe' && a.preset !== 'recommended' && a.preset !== 'strict' && a.preset !== 'gate-strict') problems.push({ path: 'analysis.preset', message: `Unknown preset ${JSON.stringify(a.preset)}; expected legacy-safe, recommended, strict or gate-strict.` });
         else config.analysis.preset = a.preset;
       }
       if (a.enabled !== undefined) {

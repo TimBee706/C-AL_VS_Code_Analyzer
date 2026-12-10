@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.3.9 — Preview (10.12.2026)
+
+Testbericht zu 0.3.8 am NAV-2016/2018-Export (9101 Dateien, 250 MB): keine False Positives, aber der
+Language Server war auf diesem Export nicht benutzbar. Alle Tests nutzen die synthetischen Beispiele
+aus dem Bericht.
+
+**Wichtig für JSON-Konsumenten (seit 0.3.5):** `--format json` enthält Infos nur mit `--show-info`.
+
+**Editor / Language Server (B1)**
+- Der Language Server nutzt denselben Deklarations-Cache wie die CLI (`.calbuild/cache`). Er schreibt
+  ihn nach dem ersten Lauf und danach höchstens alle 5 Minuten sowie beim Beenden.
+- Nach einer Änderung werden nur die geänderte Datei und die Dateien, die ihre Deklarationen nutzen,
+  neu gebunden. Syntaxbäume und Bindungen hält er nur für geöffnete Dateien. Andere Dateien werden
+  bei Bedarf neu gebunden (Gehe zu Definition, Referenzen).
+- Diagnosen werden nur noch gesendet, wenn sie sich geändert haben. Dateien ohne Meldung bekommen beim
+  Start keine leere Nachricht mehr.
+- Synthetisch (9000 Dateien, 227 MB): mit vorhandenem Cache erste Analyse in 2,2 s, Änderung bis zur
+  neuen Diagnose 1,3 s, Spitze 1,4 GB RSS. Ohne Cache 69 s und 2,4 GB statt Absturz.
+
+**Speicher (B3)**
+- Der kalte Lauf hält die Syntaxbäume nicht mehr für alle Dateien: Deklarationen werden direkt nach
+  dem Parsen übernommen, die Datei wird vor dem Binden noch einmal geparst. Synthetisch: Heap 4 GB →
+  0,4 GB. Der Lauf geht jetzt mit `--max-old-space-size=1000` durch, die Laufzeit ist gleich geblieben.
+
+**Inkrementelle Läufe (B2)**
+- Ein Ergebnis bleibt gültig, solange sich keine Deklaration ändert, die die Datei beim Binden
+  nachgeschlagen hat (vorher: irgendeine Deklaration im Projekt). Ein Feld umbenennen bindet die
+  Tabelle und die Dateien, die sie nutzen, statt aller Dateien. Synthetisch: 2 statt 9000 Dateien,
+  2,3 s statt Vollbindung. Das Ergebnis ist identisch mit `--no-cache`.
+
+**Zeitstempel (B4)**
+- Der Stempel enthält zusätzlich die Change-Time (ctime). Das Dateisystem setzt sie bei jedem
+  Schreiben, auch wenn ein Werkzeug die Änderungszeit zurücksetzt. Eine solche Datei wird wieder
+  gelesen.
+
+**Gate (B5)**
+- Neues Preset `gate-strict` (`analysis.preset` oder `calcheck init --preset gate-strict`): `CAL0115`
+  und `CAL0116` (nicht deklarierter Name) sind dann Errors, die Cops bleiben wie bei `legacy-safe`.
+  Der Standard bleibt Warning.
+
+**Fehlende Meldungen (B6)**
+- `CAL0105` prüft die Argumentzahl von Systemfunktionen auch ohne verdeckende Prozedur (`MESSAGE;`,
+  `UPPERCASE(Txt,1)`, `COPYSTR(…,4 Argumente)`, `FORMAT(…,4 Argumente)`), auch ohne Klammern
+  (`IF STRLEN = 0`). Dazu kommen die Record-Methoden `INSERT`, `SETRECFILTER`, `CLEARMARKS`,
+  `MARKEDONLY`, `MARK`, `LOCKTABLE` und `COPY`.
+
+**Analysegrenzen (B9–B12)**
+- Query-Spalten ohne Namen werden über ihre DataSource gefunden (`Qry.Field_4`, `Qry.Sum_Field2`).
+  Verglichen werden nur Buchstaben und Ziffern, weil die genaue Namensregel nicht dokumentiert ist (B9).
+- XMLport-Tabellenknoten ohne `VariableName` sind unter dem Tabellennamen als Record-Variable
+  bekannt. Der Knotenname bleibt wie bisher gültig (B10).
+- Trigger und Controls einer Report-Request-Page mit `SourceTable` haben deren Record als impliziten
+  Record (B11).
+- Die Methoden von Dialog, File, BigText, InStream und OutStream sind bekannt (B12).
+- Neu `coverage.breakdown` im JSON und `--coverage-detail` im Text: Die Abdeckungszähler werden nach
+  Konstrukten aufgeschlüsselt, z. B. `unsupportedConstructs: methods of TESTPAGE` (B12).
+
+**Hilfe (B15)**
+- `calcheck --help` erklärt bei `--format`, dass JSON Infos nur mit `--show-info` enthält.
+- Der Cache wird beim ersten Lauf mit 0.3.9 neu aufgebaut (neues Format und Plattformmodell
+  baseline-0.12).
+
 ## 0.3.8 — Preview (10.12.2026)
 
 Testlauf von 0.3.7 am selben NAV-2016/2018-Export: Der Cache-Lauf (R1) verbrachte rund 6,5 s in

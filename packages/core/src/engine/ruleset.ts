@@ -7,7 +7,9 @@ import {
   coreActionAllowed,
   copHelpUri,
   helpUriFor,
+  copPreset,
   Preset,
+  PRESET_CORE_ACTIONS,
   RULE_ACTIONS,
   RuleAction,
   RuleInfo,
@@ -159,14 +161,15 @@ export function ruleCatalog(settings: AnalysisSettings, ruleset?: RulesetState):
   for (const r of CORE_RULES) {
     const def = severityToAction(r.defaultSeverity);
     const set = ruleset?.rules.get(r.id);
+    const byPreset = PRESET_CORE_ACTIONS[settings.preset]?.[r.id];
     out.push({
       id: r.id,
       analyzer: 'core',
       category: r.category,
       title: r.title,
       defaultAction: def,
-      effectiveAction: set ?? def,
-      source: set ? 'ruleset' : 'product',
+      effectiveAction: set ?? byPreset ?? def,
+      source: set ? 'ruleset' : byPreset ? 'preset' : 'product',
       configurable: r.configurable === 'any' ? 'any' : r.category === 'coverage' ? 'raise-or-hide' : 'raise-only',
       helpUri: helpUriFor(r.id),
     });
@@ -181,7 +184,7 @@ export function ruleCatalog(settings: AnalysisSettings, ruleset?: RulesetState):
       title: r.title,
       description: r.description,
       defaultAction: r.actions['legacy-safe'],
-      effectiveAction: !active ? 'None' : (set ?? r.actions[settings.preset]),
+      effectiveAction: !active ? 'None' : (set ?? r.actions[copPreset(settings.preset)]),
       source: !active ? 'analyzer-disabled' : set ? 'ruleset' : 'preset',
       confidence: r.confidence,
       configurable: 'any',

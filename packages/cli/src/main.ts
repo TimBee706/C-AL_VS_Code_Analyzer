@@ -4,6 +4,8 @@ import * as path from 'node:path';
 import picomatch from 'picomatch';
 import {
   type AnalysisStats,
+  type Preset,
+  PRESETS,
   AnalysisCancelledError,
   analyzeProject,
   BuildResult,
@@ -46,6 +48,10 @@ interface Options {
   status: boolean;
   showInfo: boolean;
   rest: string[];
+  /** Text output: list what the coverage counters consist of (0.3.9). */
+  coverageDetail?: boolean;
+  /** `init --preset <preset>` (0.3.9: gate-strict for agent gates) */
+  preset?: Preset;
   /** `init --target <profile>` */
   target?: string;
   dryRun: boolean;
@@ -76,7 +82,7 @@ const HELP = `calcheck ${TOOL_VERSION} — static analysis for C/AL text exports
 Usage: calcheck <command> [options]
 
 Commands:
-  init               Create calconfig.json (--target <profile>, --encoding, --dry-run). Never overwrites.
+  init               Create calconfig.json (--target <profile>, --encoding, --preset, --dry-run). Never overwrites.
   doctor             Check environment, configuration, sources, encoding and package state.
   check              Analyse the project and report diagnostics. Writes nothing except the cache.
   build              check + symbol packages (.calpackages/) + build report (.calbuild/report.json).
@@ -91,6 +97,8 @@ Commands:
 Options:
   --project <dir>          Project root containing calconfig.json (default: current directory).
   --format text|json       Output format. JSON goes to stdout only; progress/logs go to stderr.
+                           JSON lists info diagnostics (CAL9001, CC0001, ...) only with --show-info;
+                           summary and exit code always count them.
   --files <file>...        check: only check these files; the rest of the project is still used
                            to resolve references (declarations come from the cache when unchanged).
   --severity <level>       Only print diagnostics of at least this severity: error, warning, info.
@@ -100,12 +108,15 @@ Options:
   --no-cache               Do not read or write the declaration cache (.calbuild/cache/).
   --require-config         Exit 2 if the project has no calconfig.json (instead of exploration mode).
   --timings                Print the wall time per phase (cache load, parse, index, bind, cache save) to stderr.
+  --coverage-detail        Text output: list what the coverage counters consist of (JSON: coverage.breakdown).
   --warnings-as-errors     Fail the gate on warnings (rule severities stay unchanged).
   --strict-coverage        Fail the gate when coverage is partial.
   --show-info              Also print info-level diagnostics (same as --severity info), text and JSON.
   --status                 With 'symbols': report package status without writing.
   --target <profile>       With 'init': NAV version of the exports (${PROFILES.map((p) => p.id).join(', ')}).
   --encoding <code page>   With 'init': code page of the exports (${SUPPORTED_ENCODINGS.join(', ')}; default cp850).
+  --preset <preset>        With 'init': analysis.preset (${PRESETS.join(', ')}; default legacy-safe).
+                           gate-strict: undeclared names (CAL0115, CAL0116) are errors, for agent and CI gates.
   --output <file>          With 'baseline': file to write (default: analysis.baseline or ${DEFAULT_BASELINE_FILE}).
   --dry-run                With 'init': print the proposed calconfig.json without writing it.
   --timeout <seconds>      Abort check/symbols/build/rebuild after this time (exit 4);
@@ -208,9 +219,18 @@ function parseArgs(rawArgv: string[]): Options | { error: string } | 'help' | 'v
       case '--status':
         o.status = true;
         break;
+      case '--coverage-detail':
+        o.coverageDetail = true;
+        break;
       case '--show-info':
         o.showInfo = true;
         break;
+      case '--preset': {
+        const v = argv[++i];
+        if (!v || !(PRESETS as readonly string[]).includes(v)) return { error: `--preset must be one of ${PRESETS.join(', ')}.` };
+        o.preset = v as Preset;
+        break;
+      }
       case '--target': {
         const v = argv[++i];
         if (!v) return { error: '--target requires a profile id, e.g. NAV2018.' };
@@ -326,6 +346,7 @@ function printText(result: BuildResult, o: Options): void {
   out.push(
     `Coverage: ${c.status} · extraction gaps ${c.extractionGaps} · unsupported constructs ${c.unsupportedConstructs} · missing external metadata ${c.missingExternalMetadata} · unresolved names ${c.unresolvedNames} · unresolved static references ${c.unresolvedStaticReferences}`,
   );
+  if (o.coverageDetail) for (const [k, v] of Object.entries(c.breakdown ?? {})) out.push(`  ${String(v).padStart(7)}  ${k}`);
   out.push(`Packages: ${result.artifacts.packagesStatus}${result.artifacts.packagesDirectory ? ` (${result.artifacts.packagesDirectory})` : ''}`);
   if (result.artifacts.reportPath) out.push(`Report: ${result.artifacts.reportPath}`);
   process.stdout.write(out.join('\n') + '\n');
@@ -372,6 +393,7 @@ function init(o: Options): number {
   }
   const { config, folders } = proposeConfig(o.project, profile.id);
   if (o.encoding) config.sources.encoding = o.encoding as typeof config.sources.encoding;
+  if (o.preset) config.analysis.preset = o.preset;
   const text = JSON.stringify(config, null, 2) + '\n';
   if (!o.dryRun) writeFileSync(configPath, text, { flag: 'wx' });
   if (o.format === 'json') {
@@ -483,7 +505,7 @@ async function watchProject(o: Options): Promise<number> {
         if (o.format === 'json') emit({ event: 'error', run: n, exitCode: EXIT.toolError, kind: 'configuration', problems });
         else log(`[run ${n}] configuration errors:\n  ${problems.join('\n  ')}`);
       } else {
-        const analysis = await analyzeProject({ root: o.project, loaded, signal: current.signal });
+        const analysis = await analyzeProject({ root: o.project, loaded, signal: current.signal, retainSyntax: 'none' });
         const { result, exitCode } = toBuildResult('check', analysis, { warningsAsErrors: o.warningsAsErrors, strictCoverage: o.strictCoverage }, { packagesStatus: 'not-written' });
         if (o.format === 'json') emit({ event: 'result', run: n, exitCode, result });
         else {
@@ -671,7 +693,7 @@ async function run(argv: string[]): Promise<number> {
     }
 
     if (o.command === 'baseline') {
-      const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: true });
+      const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: true, retainSyntax: 'none' });
       mark('cache-save');
       cache?.save();
       mark('output');
@@ -692,7 +714,7 @@ async function run(argv: string[]): Promise<number> {
     }
 
     if (o.command === 'check') {
-      const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, only, declarationCache: cache, ignoreBaseline: o.noBaseline });
+      const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, only, declarationCache: cache, ignoreBaseline: o.noBaseline, retainSyntax: 'none' });
       runStats = analysis.stats;
       mark('cache-save');
       cache?.save();
@@ -712,7 +734,7 @@ async function run(argv: string[]): Promise<number> {
       // start from an empty cache in the fresh build directory, so that it is written again (0.3.4)
       if (cache) cache = DeclarationCache.load(o.project, loaded.config.build.directory, loaded.config.sources.encoding);
     }
-    const { analysis, written } = await createSymbolPackages(o.project, { loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: o.noBaseline });
+    const { analysis, written } = await createSymbolPackages(o.project, { loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: o.noBaseline, retainSyntax: 'none' });
     mark('cache-save');
     cache?.save();
     mark('output');

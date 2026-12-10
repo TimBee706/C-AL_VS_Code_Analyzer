@@ -24,6 +24,7 @@ import {
   OBJECT_VARIABLE_METHODS,
   QUERY_COLUMN_METHODS,
   RECORD_METHOD_ARITY,
+  SIMPLE_TYPE_METHODS,
   RECORD_FIELD_ARGUMENTS,
   RECORD_METHODS,
   SYSTEM_OPTION_TYPES,
@@ -56,6 +57,8 @@ export interface BindCoverage {
   unresolvedStaticReferences: number;
   /** Expression properties (SourceExpr) that were parsed and bound (subtracted from the parser count). */
   boundProperties: number;
+  /** Counts per counter and construct, e.g. `unsupportedConstructs: methods of DIALOG` (0.3.9, B12). */
+  breakdown: Record<string, number>;
 }
 
 /** A procedure or trigger body with the names visible in it (S08: completion, signature help). */
@@ -162,7 +165,14 @@ export class Binder {
   private readonly references: Reference[] = [];
   private readonly scopes: CodeScope[] = [];
   private readonly diagnostics: CalDiagnostic[] = [];
-  private readonly coverage: BindCoverage = { unresolvedNames: 0, unsupportedConstructs: 0, missingExternalMetadata: 0, unresolvedStaticReferences: 0, boundProperties: 0 };
+  private readonly coverage: BindCoverage = { unresolvedNames: 0, unsupportedConstructs: 0, missingExternalMetadata: 0, unresolvedStaticReferences: 0, boundProperties: 0, breakdown: {} };
+
+  /** Counts a coverage gap with the construct behind it (labels name platform constructs only). */
+  private gap(counter: 'unresolvedNames' | 'unsupportedConstructs' | 'missingExternalMetadata' | 'unresolvedStaticReferences', construct: string): void {
+    this.coverage[counter]++;
+    const key = `${counter}: ${construct}`;
+    this.coverage.breakdown[key] = (this.coverage.breakdown[key] ?? 0) + 1;
+  }
   private readonly self: ObjectSymbol;
 
   constructor(
@@ -210,7 +220,7 @@ export class Binder {
 
     for (const section of this.node.sections) {
       if (section.semanticSupport === 'structural-only') {
-        this.coverage.unsupportedConstructs++;
+        this.gap('unsupportedConstructs', `section ${section.name} (structure only)`);
         this.report('CAL9002', 'info', 'coverage', `Section ${section.name} is preserved but not analysed semantically in this release.`, section.nameSpan);
         continue;
       }
@@ -223,9 +233,11 @@ export class Binder {
         for (const prop of section.properties ?? []) this.bindTriggerProperty(prop, objectRecord, globals);
       }
       if (section.kind === 'nested') {
-        // REQUESTPAGE / REQUESTFORM properties (OnOpenPage, OnInit, ...): no record context
+        // REQUESTPAGE / REQUESTFORM properties (OnOpenPage, OnInit, ...): the record of the request
+        // page's SourceTable, if any (0.3.9, B11)
+        const requestRecord = this.requestRecordCtx();
         for (const inner of section.sections ?? []) {
-          if (inner.kind === 'properties') for (const prop of inner.properties ?? []) this.bindTriggerProperty(prop, undefined, globals);
+          if (inner.kind === 'properties') for (const prop of inner.properties ?? []) this.bindTriggerProperty(prop, requestRecord, globals);
         }
       }
       if (section.kind === 'fields') {
@@ -313,7 +325,15 @@ export class Binder {
       }
       const ref = objectRefsOf(el.properties, t)[0];
       const loc = el.nameSpan ? { uri: this.file.uri, range: this.range(el.nameSpan) } : this.self.location;
-      if (ref?.type === 'Table' && ref.id !== undefined) add(this.implicitVar(name, { kind: 'record', tableId: ref.id }, `Record ${ref.id}`, loc));
+      if (ref?.type === 'Table' && ref.id !== undefined) {
+        add(this.implicitVar(name, { kind: 'record', tableId: ref.id }, `Record ${ref.id}`, loc));
+        // XMLport table node without VariableName: C/SIDE names the record variable after the table
+        // (0.3.9, B10); the node name stays usable as before
+        if (el.kind === 'xmlNode' && !el.properties.some((p) => p.name.toUpperCase() === 'VARIABLENAME')) {
+          const tableName = this.index.get('Table', ref.id)?.name ?? systemTableSymbol(ref.id, undefined)?.name;
+          if (tableName && !m.has(tableName.toUpperCase())) add(this.implicitVar(tableName, { kind: 'record', tableId: ref.id }, `Record ${ref.id}`, loc));
+        }
+      }
       else if (t === 'XMLport' && /^(Element|Attribute) Text$/i.test(el.elementType)) add(this.implicitVar(name, { kind: 'simple', name: 'TEXT' }, 'Text', loc));
     }
     return m;
@@ -365,6 +385,25 @@ export class Binder {
     return undefined;
   }
 
+  private requestRecord?: RecordCtx | null;
+
+  /** Record of a report's request page with its own SourceTable (B11). */
+  private requestRecordCtx(): RecordCtx | undefined {
+    if (this.requestRecord === undefined) {
+      this.requestRecord = null;
+      for (const section of this.node.sections) {
+        if (section.kind !== 'nested') continue;
+        const props = (section.sections ?? []).filter((s) => s.kind === 'properties').flatMap((s) => s.properties ?? []);
+        const ref = objectRefsOf(props, this.node.type).find((r) => r.property.toUpperCase() === 'SOURCETABLE');
+        if (ref?.id !== undefined) {
+          this.requestRecord = this.recordCtx({ kind: 'record', tableId: ref.id });
+          break;
+        }
+      }
+    }
+    return this.requestRecord ?? undefined;
+  }
+
   /** Record context of an element's triggers and SourceExpr. */
   private elementRecordCtx(i: number, objectRecord: RecordCtx | undefined): RecordCtx | undefined {
     const els = this.node.elements;
@@ -372,7 +411,8 @@ export class Binder {
     const t = this.node.type;
     if (t === 'Page' || t === 'Form') return el.kind === 'requestControl' ? undefined : objectRecord;
     if (t !== 'Report' && t !== 'Dataport') return undefined;
-    if (el.kind === 'requestControl' || el.kind === 'label') return undefined;
+    if (el.kind === 'requestControl') return this.requestRecordCtx();
+    if (el.kind === 'label') return undefined;
     // own data item, or the nearest enclosing one before it
     for (let j = i; j >= 0; j--) {
       const d = els[j];
@@ -409,10 +449,10 @@ export class Binder {
     }
     const external = id !== undefined ? this.index.external.byId(type, id) : name ? this.index.external.byName(type, name) : undefined;
     if (external) {
-      this.coverage.missingExternalMetadata++;
+      this.gap('missingExternalMetadata', 'object outside the export (system table or platform.objects)');
       return;
     }
-    this.coverage.unresolvedStaticReferences++;
+    this.gap('unresolvedStaticReferences', `${type} not in the export`);
     if (id === 0) {
       // `TableRelation=Table0`: C/SIDE writes this for a relation whose table was deleted (0.3.5)
       this.report('CAL0102', 'warning', 'core', `${type} 0${context} cannot exist: object ids start at 1. The reference points to a deleted or never selected object; remove it or select the intended ${type.toLowerCase()}.`, span);
@@ -423,7 +463,7 @@ export class Binder {
       this.report('CAL0112', 'error', 'core', `${type} "${name}"${context} is ambiguous: ${same.length} objects have this name (${same.map((o) => o.id).join(', ')}).`, span);
       return;
     }
-    const dups = id !== undefined ? this.index.duplicates.get(objectKey(type, id)) : undefined;
+    const dups = id !== undefined ? this.index.duplicatesOf(type, id) : undefined;
     if (dups) {
       // The object is in the export more than once (CAL0004): name the cause instead of "not part of the analysed files"
       this.report('CAL0102', 'warning', 'core', `${type} ${id}${context} has a duplicate object id (${dups.map((o) => o.relativePath).join(', ')}) and cannot be resolved until one copy is removed.`, span);
@@ -747,7 +787,7 @@ export class Binder {
     for (let i = scope.withStack.length - 1; i >= 0; i--) {
       const r = this.recordMember(scope.withStack[i], id, true);
       if (r === 'unknown') {
-        this.coverage.unresolvedNames++;
+        this.gap('unresolvedNames', 'name inside WITH on a record without metadata');
         return { type: UNKNOWN };
       }
       if (r) return r;
@@ -774,7 +814,7 @@ export class Binder {
     if (scope.implicitRecord && !ownFirst) {
       const r = this.recordMember(scope.implicitRecord, id, true);
       if (r === 'unknown') {
-        this.coverage.unresolvedNames++;
+        this.gap('unresolvedNames', 'name of an implicit record without metadata');
         return { type: UNKNOWN };
       }
       if (r) return r;
@@ -807,7 +847,7 @@ export class Binder {
     // A name one typo away from a declared name is almost certainly a typo (L1): an error, not a
     // model gap. Other unknown names stay an analysis boundary until the platform model is `tested`.
     if (this.quietNames > 0) {
-      this.coverage.unresolvedNames++;
+      this.gap('unresolvedNames', 'argument of a method on a receiver of unknown type');
       return { type: UNKNOWN };
     }
     const similar = id.quoted || this.implicitsIncomplete || this.scopeLeft === id ? undefined : this.similarName(upper, scope, globals);
@@ -819,7 +859,7 @@ export class Binder {
     // a record outside the project or on a modelled system table, not quoted. Only system
     // functions missing from the model can then explain the name; those go to platform.functions.
     if (this.missingMembers.has(upper)) {
-      this.coverage.unresolvedNames++;
+      this.gap('unresolvedNames', 'name already reported as missing field (CAL0101)');
       return { type: UNKNOWN };
     }
     if (this.safeScope(scope) || this.absentFromPossibleRecords(upper, scope)) {
@@ -835,7 +875,7 @@ export class Binder {
       );
       return { type: UNKNOWN };
     }
-    this.coverage.unresolvedNames++;
+    this.gap('unresolvedNames', `unresolved name in a ${this.node.type} (CAL9001)`);
     this.report('CAL9001', 'info', 'coverage', `'${id.name}' is not resolved by the current platform model; checks depending on it are skipped.`, id, 'heuristic');
     return { type: UNKNOWN };
   }
@@ -971,12 +1011,18 @@ export class Binder {
       return { type: UNKNOWN };
     }
     if (t.kind === 'external') {
-      this.coverage.missingExternalMetadata++;
+      this.gap('missingExternalMetadata', `members of ${t.name.toUpperCase()}`);
       return { type: UNKNOWN };
     }
     if (t.kind === 'simple') {
-      // Methods of complex simple types (BigText, File, InStream, ...) are not modelled yet.
-      this.coverage.unsupportedConstructs++;
+      // Methods of Dialog, File, BigText, InStream and OutStream are known by name (0.3.9, B12);
+      // other complex types (TestPage, Notification, ...) are not modelled yet.
+      if (!member.quoted && SIMPLE_TYPE_METHODS.get(t.name)?.has(member.name.toUpperCase())) {
+        const target: SymbolTarget = { kind: 'builtin', name: member.name.toUpperCase(), receiver: t.name };
+        this.addRef(member, target);
+        return { type: UNKNOWN, target };
+      }
+      this.gap('unsupportedConstructs', `methods of ${t.name}`);
     }
     void receiverSpan;
     return { type: UNKNOWN };
@@ -993,6 +1039,11 @@ export class Binder {
       // `IF NOT TryCreateX THEN` on a procedure without [TryFunction] (0.3.6: two cases in a NAV 2018 export)
       const tryHint = /^Try(?![a-z])/.test(t.noValue) ? ` Its name suggests a [TryFunction]: check whether the attribute is missing in the export or in the original object.` : '';
       this.report('CAL0114', 'warning', 'core', `Procedure '${t.noValue}' has no return value and cannot be used in an expression.${tryHint}`, e);
+    }
+    // a system function used without parentheses is a call without arguments (`IF STRLEN = 0`, B6)
+    if (e.kind === 'ident' && t.target?.kind === 'builtin' && !t.target.receiver) {
+      const arity = GLOBAL_FUNCTION_ARITY.get(t.target.name);
+      if (arity && arity[0] > 0) this.checkArity(arity[0], arity[1], 0, t.target.name, e);
     }
     return t;
   }
@@ -1105,6 +1156,10 @@ export class Binder {
         if (callee.recordMethod) {
           const arity = RECORD_METHOD_ARITY.get(callee.recordMethod.name);
           if (arity) this.checkArity(arity[0], arity[1], e.args.length, callee.recordMethod.name, e.callee);
+        } else if (e.callee.kind === 'ident' && callee.target?.kind === 'builtin' && !callee.target.receiver) {
+          // system functions (B6, 0.3.9): before, only checked when an own procedure hid the name
+          const arity = GLOBAL_FUNCTION_ARITY.get(callee.target.name);
+          if (arity) this.checkArity(arity[0], arity[1], e.args.length, callee.target.name, e.callee);
         }
         return { type: UNKNOWN };
       }
@@ -1198,7 +1253,7 @@ export class Binder {
           }
           return { type: lt.type };
         }
-        this.coverage.unsupportedConstructs++;
+        this.gap('unsupportedConstructs', 'X::Member on a value of unknown type');
         return { type: UNKNOWN };
       }
       case 'unary':
@@ -1358,7 +1413,7 @@ export class Binder {
     // Qry.Code after Qry.READ: the value of a column (0.3.5)
     if (t.objectType === 'Query' && obj && this.queryColumn(obj, member.name)) return { type: UNKNOWN };
     // The method lists are not exhaustive: an unknown member is a boundary, not an error.
-    this.coverage.unresolvedNames++;
+    this.gap('unresolvedNames', `unknown member of a ${t.objectType} variable (CAL9001)`);
     this.report('CAL9001', 'info', 'coverage', `'${member.name}' is neither a procedure of ${t.objectType} ${t.id ?? t.name ?? '?'} nor a modelled ${t.objectType} method; checks depending on it are skipped.`, member, 'heuristic');
     return { type: UNKNOWN };
   }
@@ -1454,7 +1509,14 @@ export class Binder {
   /** Column, filter or data item of a query by name (case-insensitive). */
   private queryColumn(query: ObjectSymbol, name: string): boolean {
     const upper = name.toUpperCase();
-    return query.elements.some((el) => el.name?.toUpperCase() === upper);
+    // A column without a name is addressed by a name derived from its DataSource (and Method):
+    // spaces and special characters become '_' ("Field 4" -> Field_4, Sum of "Amount (LCY)" ->
+    // Sum_Amount_LCY). The exact rule is not documented, so letters and digits are compared (B9).
+    const alnum = (x: string) => x.toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const key = alnum(name);
+    return query.elements.some(
+      (el) => el.name?.toUpperCase() === upper || (!el.name?.trim() && !!el.dataSource && (alnum(el.dataSource) === key || (!!el.method && alnum(el.method + el.dataSource) === key))),
+    );
   }
 
   /** Field-name argument of SETRANGE/TESTFIELD/... (LNG-009). */

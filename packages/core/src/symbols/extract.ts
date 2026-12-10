@@ -160,6 +160,7 @@ export function extractObjectSymbol(file: SourceFile, node: ObjectNode, hadSynta
       name: el.name,
       section: el.section,
       objectRef: ref ? { type: ref.type, id: ref.id, name: ref.name } : undefined,
+      ...(node.type === 'Query' && el.kind !== 'dataItem' && !el.name?.trim() ? queryColumnSource(el.properties) : {}),
       location: { uri: file.uri, range: file.lineMap.rangeOf(span.start, span.end) },
     });
   });
@@ -172,4 +173,10 @@ export function extractObjectSymbol(file: SourceFile, node: ObjectNode, hadSynta
     sym.extractionNotes.push(`${node.type} objects: classic-client semantics are not modelled.`);
   }
   return sym;
+}
+
+/** DataSource and Method of an unnamed query column (its name is derived from them). */
+function queryColumnSource(props: { name: string; value: string }[]): { dataSource?: string; method?: string } {
+  const get = (n: string) => props.find((p) => p.name.toUpperCase() === n)?.value?.trim() || undefined;
+  return { dataSource: get('DATASOURCE'), method: get('METHOD') };
 }

@@ -22,10 +22,15 @@ export interface FileResult {
   diagnostics: CalDiagnostic[];
   /** Coverage contributions: unsupported constructs, missing external metadata, unresolved static references, unresolved names. */
   cov: [number, number, number, number];
+  /** Lookups of the binding (object keys, name keys) and the hash of their declarations (0.3.9). */
+  deps?: string[];
+  depHash?: string;
+  /** Coverage breakdown of the file (0.3.9). */
+  detail?: Record<string, number>;
 }
 
 interface CacheFile {
-  schema: 'calcheck-declarations/3';
+  schema: 'calcheck-declarations/4';
   key: string;
   entries: Record<string, StoredEntry>;
 }
@@ -39,9 +44,9 @@ interface StoredEntry {
   parseErrors: boolean;
   /** Hash of the declarations without source positions (input of the project signature). */
   decl: string;
-  /** Size and modification time (ms) of the file when it was last read: equal values skip reading and hashing. */
-  stamp?: [number, number];
-  result?: { sig: string; diagnostics: unknown[]; cov: [number, number, number, number] };
+  /** Size, modification and change time (ms) of the file when it was last read: equal values skip reading and hashing. */
+  stamp?: [number, number, number];
+  result?: { sig: string; diagnostics: unknown[]; cov: [number, number, number, number]; deps?: string[]; depHash?: string; detail?: Record<string, number> };
 }
 
 function stripLocations(v: unknown): unknown {
@@ -103,7 +108,7 @@ function restore(e: StoredEntry): Entry {
     objects: expand(e.objects, e.uri, true) as ObjectSymbol[],
     extractionGap: e.extractionGap,
     parseErrors: e.parseErrors,
-    result: r ? { sig: r.sig, diagnostics: expand(r.diagnostics, e.uri, true) as CalDiagnostic[], cov: r.cov } : undefined,
+    result: r ? { sig: r.sig, diagnostics: expand(r.diagnostics, e.uri, true) as CalDiagnostic[], cov: r.cov, deps: r.deps, depHash: r.depHash, detail: r.detail } : undefined,
   };
 }
 
@@ -135,7 +140,7 @@ export class DeclarationCache {
     const cache = new DeclarationCache(file, DeclarationCache.cacheKey(encoding));
     try {
       const raw = JSON.parse(readFileSync(file, 'utf8')) as CacheFile;
-      if (raw.schema === 'calcheck-declarations/3' && raw.key === cache.key) cache.entries = new Map(Object.entries(raw.entries));
+      if (raw.schema === 'calcheck-declarations/4' && raw.key === cache.key) cache.entries = new Map(Object.entries(raw.entries));
     } catch {
       // no cache yet
     }
@@ -154,17 +159,17 @@ export class DeclarationCache {
   }
 
   /** Content hash of a file whose size and modification time equal the cached stamp; undefined otherwise. */
-  hashByStamp(relativePath: string, size: number, mtimeMs: number, uri: string): string | undefined {
+  hashByStamp(relativePath: string, size: number, mtimeMs: number, ctimeMs: number, uri: string): string | undefined {
     const e = this.entries.get(relativePath);
-    if (!e?.stamp || e.uri !== uri || e.stamp[0] !== size || e.stamp[1] !== mtimeMs) return undefined;
+    if (!e?.stamp || e.uri !== uri || e.stamp[0] !== size || e.stamp[1] !== mtimeMs || e.stamp[2] !== ctimeMs) return undefined;
     return e.sha256;
   }
 
   /** Records size and modification time of a file whose entry has the given content hash. */
-  setStamp(relativePath: string, sha256: string, size: number, mtimeMs: number): void {
+  setStamp(relativePath: string, sha256: string, stamp: [number, number, number]): void {
     const e = this.entries.get(relativePath);
-    if (!e || e.sha256 !== sha256 || (e.stamp && e.stamp[0] === size && e.stamp[1] === mtimeMs)) return;
-    e.stamp = [size, mtimeMs];
+    if (!e || e.sha256 !== sha256 || (e.stamp && e.stamp.every((v, i) => v === stamp[i]))) return;
+    e.stamp = stamp;
     this.dirty = true;
   }
 
@@ -185,8 +190,7 @@ export class DeclarationCache {
   setResult(relativePath: string, result: FileResult): void {
     const e = this.entries.get(relativePath);
     if (!e) return;
-    if (e.result?.sig === result.sig) return;
-    e.result = { sig: result.sig, diagnostics: compact(result.diagnostics) as unknown[], cov: result.cov };
+    e.result = { sig: result.sig, diagnostics: compact(result.diagnostics) as unknown[], cov: result.cov, deps: result.deps, depHash: result.depHash, detail: result.detail };
     this.dirty = true;
   }
 
@@ -208,7 +212,7 @@ export class DeclarationCache {
       }
       mkdirSync(path.dirname(this.file), { recursive: true });
       writeFileSync(path.join(buildDir, MARKER_FILE), JSON.stringify({ tool: 'cal-workbench', purpose: 'generated build reports and caches; safe to delete' }, null, 2) + '\n');
-      const data: CacheFile = { schema: 'calcheck-declarations/3', key: this.key, entries: Object.fromEntries(this.entries) };
+      const data: CacheFile = { schema: 'calcheck-declarations/4', key: this.key, entries: Object.fromEntries(this.entries) };
       const tmp = `${this.file}.${process.pid}.tmp`;
       writeFileSync(tmp, JSON.stringify(data));
       renameSync(tmp, this.file);

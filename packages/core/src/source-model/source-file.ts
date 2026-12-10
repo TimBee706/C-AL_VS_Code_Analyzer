@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { decode, detectUtf8Suspicion, SourceEncoding } from './encoding';
 import { LineMap } from './line-map';
 
@@ -35,7 +36,8 @@ export function sourceFileFromBytes(
 ): SourceFile {
   // `source` may be a function: the bytes are then read only when the text is needed.
   let raw = typeof source === 'function' ? undefined : source;
-  const bytes = (): Uint8Array => (raw ??= (source as () => Uint8Array)());
+  const reread = typeof source === 'function' ? source : meta.path ? () => readFileSync(meta.path!) : undefined;
+  const bytes = (): Uint8Array => (raw ??= reread!());
   // A file that is detectably UTF-8 (BOM, or only well-formed multi-byte sequences) is analysed as
   // UTF-8 so names match; CAL0008 tells the user that C/SIDE will not import it correctly.
   // Encoding detection, decoding and the line map are computed on first use (0.3.8): a file whose
@@ -46,7 +48,7 @@ export function sourceFileFromBytes(
   let lineMap: LineMap | undefined;
   const enc = (): SourceEncoding => (encoding ??= configured !== 'utf8' && detectUtf8Suspicion(bytes()) ? 'utf8' : configured);
   const txt = (): string => (text ??= decode(bytes(), enc()));
-  return {
+  const file: SourceFile = {
     uri: meta.uri,
     path: meta.path,
     relativePath: meta.relativePath,
@@ -63,6 +65,20 @@ export function sourceFileFromBytes(
     },
     overlay: false,
   };
+  // release: drop bytes (when they can be read again), text and line map; rebuilt on next use
+  releasers.set(file, () => {
+    if (reread) raw = undefined;
+    text = undefined;
+    lineMap = undefined;
+  });
+  return file;
+}
+
+const releasers = new WeakMap<SourceFile, () => void>();
+
+/** Frees the decoded text (and re-readable bytes) of a file from disk; they are rebuilt on demand. */
+export function releaseSourceText(file: SourceFile): void {
+  releasers.get(file)?.();
 }
 
 /** Editor buffer overlay: text already decoded by the editor. */
