@@ -26,6 +26,8 @@ import { ExternalObjects } from '../platform-model/system-objects';
 
 /** Hard per-file limit (§9.2: payload sizes). Larger files are reported, not parsed. */
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
+/** A file modified less than this long ago gets no size/time stamp in the declaration cache. */
+const STAMP_SETTLE_MS = 2000;
 
 export interface FileAnalysis {
   file: SourceFile;
@@ -84,6 +86,10 @@ export interface AnalysisStats {
   /** Checked files whose diagnostics were reused from the cache (no binding). */
   resultsReused: number;
   filesBound: number;
+  /** Files not read because size and modification time match the declaration cache. */
+  filesUnchangedByStamp: number;
+  /** Milliseconds spent in sub-steps of the parse phase (`--timings`): reading files, hashing them, declaration-cache lookups (including restoring cached results), decoding text and parsing. */
+  ms: { read: number; hash: number; cache: number; decode: number; parse: number };
 }
 
 export interface AnalyzeOptions {
@@ -387,23 +393,53 @@ function profileDiagnostics(file: SourceFile, node: ObjectNode, profile: TargetP
   return out;
 }
 
-type Pending = FileAnalysis & { cachedObjects?: ObjectSymbol[]; reuse?: FileResult; rawBytes?: Buffer; reused?: FileResult['cov'] };
+type Pending = FileAnalysis & { cachedObjects?: ObjectSymbol[]; reuse?: FileResult; rawBytes?: Buffer; reader?: () => Buffer; reused?: FileResult['cov'] };
 
 export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnalysis> {
   const root = path.resolve(opts.root);
   const loaded = opts.loaded ?? loadConfig(root);
   const { config } = loaded;
-  const stats: AnalysisStats = { filesRead: 0, bytesRead: 0, declarationsFromCache: 0, filesParsed: 0, resultsReused: 0, filesBound: 0 };
+  const stats: AnalysisStats = { filesRead: 0, bytesRead: 0, declarationsFromCache: 0, filesParsed: 0, resultsReused: 0, filesBound: 0, filesUnchangedByStamp: 0, ms: { read: 0, hash: 0, cache: 0, decode: 0, parse: 0 } };
+  const now = () => performance.now();
   const parseInto = (fa: FileAnalysis, rawBytes: Buffer | undefined) => {
     const file = fa.file;
     stats.filesParsed++;
-    const parse = opts.parseCache ? opts.parseCache.parse(`${PLATFORM_MODEL_VERSION}:${file.overlay ? 'utf16' : config.sources.encoding}:${file.hash}`, file.text) : parseExport(file.text);
+    let t = now();
+    const text = file.text; // decoded on first use
+    stats.ms.decode += now() - t;
+    t = now();
+    const parse = opts.parseCache ? opts.parseCache.parse(`${PLATFORM_MODEL_VERSION}:${file.overlay ? 'utf16' : config.sources.encoding}:${file.hash}`, text) : parseExport(text);
+    stats.ms.parse += now() - t;
     fa.parse = parse;
     fa.diagnostics = parse.diagnostics.map((pd) => fileDiagnostic(file, pd));
     fa.diagnostics.push(...encodingDiagnostics(file, rawBytes, config.sources.encoding));
     fa.extractionGap = parse.diagnostics.some((pd) => pd.severity === 'error') || parse.objects.length > 1;
   };
   const uriFor = opts.uriFor ?? ((p: string) => pathToFileURL(p).href);
+  /** Size and modification time of files read in this run, recorded in the declaration cache. */
+  const stamps = new Map<string, [number, number]>();
+  /** Parses a file; a file skipped by its stamp is read now. False (and CAL0005) when it cannot be read. */
+  const parseFromDisk = (fa: FileAnalysis, rawBytes: Buffer | undefined, reader: (() => Buffer) | undefined): boolean => {
+    if (!rawBytes && reader) {
+      try {
+        const t = now();
+        rawBytes = reader();
+        stats.ms.read += now() - t;
+        stats.filesUnchangedByStamp--;
+        stats.filesRead++;
+        stats.bytesRead += rawBytes.length;
+      } catch (e) {
+        fa.parse = undefined;
+        fa.objects = [];
+        fa.extractionGap = true;
+        fa.diagnostics = [fileDiagnostic(fa.file, { id: 'CAL0005', message: `File could not be read: ${(e as Error).message}`, start: 0, end: 0, severity: 'error', category: 'core' })];
+        if (!files.includes(fa)) files.push(fa);
+        return false;
+      }
+    }
+    parseInto(fa, rawBytes);
+    return true;
+  };
 
   opts.onProgress?.({ phase: 'discover', done: 0, total: 0 });
   const discovered = discoverSources(root, config);
@@ -422,16 +458,38 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     const overlay = opts.overlays?.get(pathKey(d.absolutePath));
     let file: SourceFile;
     let rawBytes: Buffer | undefined;
+    let reader: (() => Buffer) | undefined;
     try {
       if (overlay) {
         file = sourceFileFromText(overlay.text, { uri: overlay.uri, path: d.absolutePath, relativePath: d.relativePath, encoding: config.sources.encoding });
       } else {
-        const size = statSync(d.absolutePath).size;
+        const st = statSync(d.absolutePath);
+        const size = st.size;
         if (size > MAX_FILE_BYTES) throw new Error(`File is larger than ${MAX_FILE_BYTES} bytes.`);
-        rawBytes = readFileSync(d.absolutePath);
-        stats.filesRead++;
-        stats.bytesRead += rawBytes.length;
-        file = sourceFileFromBytes(rawBytes, { uri: uriFor(d.absolutePath), path: d.absolutePath, relativePath: d.relativePath, encoding: config.sources.encoding });
+        const meta = { uri: uriFor(d.absolutePath), path: d.absolutePath, relativePath: d.relativePath, encoding: config.sources.encoding };
+        // Same size and modification time as in the last run: the cached hash stands for the content
+        // and the file is not read at all (R1 of the 0.3.7 run). Read on demand if it must be parsed.
+        const stamped = opts.declarationCache?.hashByStamp(d.relativePath, size, st.mtimeMs, meta.uri);
+        if (stamped) {
+          stats.filesUnchangedByStamp++;
+          const abs = d.absolutePath;
+          let bytes: Buffer | undefined;
+          reader = () => (bytes ??= readFileSync(abs));
+          file = sourceFileFromBytes(reader, meta, stamped, size);
+        } else {
+          let t = now();
+          rawBytes = readFileSync(d.absolutePath);
+          stats.ms.read += now() - t;
+          stats.filesRead++;
+          stats.bytesRead += rawBytes.length;
+          t = now();
+          const hash = sha256(rawBytes);
+          stats.ms.hash += now() - t;
+          // text, line map and encoding detection are lazy: a cache hit never decodes the file
+          file = sourceFileFromBytes(rawBytes, meta, hash);
+          // a file changed within the last seconds may change again within the same time stamp
+          if (Date.now() - st.mtimeMs > STAMP_SETTLE_MS) stamps.set(d.relativePath, [size, st.mtimeMs]);
+        }
       }
     } catch (e) {
       const empty = sourceFileFromText('', { uri: uriFor(d.absolutePath), path: d.absolutePath, relativePath: d.relativePath });
@@ -445,16 +503,18 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
       continue;
     }
     if (!overlay && opts.declarationCache) {
+      const t = now();
       const hit = opts.declarationCache.get(d.relativePath, file.hash, file.uri);
+      stats.ms.cache += now() - t;
       // unchanged file: declarations from the cache; a checked file may also reuse its last result
       if (hit && (!checked || hit.result)) {
         stats.declarationsFromCache++;
-        files.push({ file, objects: [], cachedObjects: hit.objects, diagnostics: [], extractionGap: hit.extractionGap, checked, reuse: checked ? hit.result : undefined, rawBytes } as Pending);
+        files.push({ file, objects: [], cachedObjects: hit.objects, diagnostics: [], extractionGap: hit.extractionGap, checked, reuse: checked ? hit.result : undefined, rawBytes, reader } as Pending);
         continue;
       }
     }
     const fa: FileAnalysis = { file, objects: [], diagnostics: [], extractionGap: false, checked };
-    parseInto(fa, rawBytes);
+    if (!parseFromDisk(fa, rawBytes, reader)) continue;
     files.push(fa);
   }
   opts.onProgress?.({ phase: 'parse', done: total, total });
@@ -488,6 +548,10 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     if (!fa.file.overlay) opts.declarationCache?.set(fa.file.relativePath, { sha256: fa.file.hash, objects: [sym], extractionGap: fa.extractionGap, parseErrors: false }, fa.file.uri);
   }
   opts.onProgress?.({ phase: 'index', done: index.size, total });
+  if (opts.declarationCache) for (const fa of files) {
+    const st = stamps.get(fa.file.relativePath);
+    if (st && !fa.file.overlay) opts.declarationCache.setStamp(fa.file.relativePath, fa.file.hash, st[0], st[1]);
+  }
 
   // Result reuse (CLI cache): a checked, unchanged file keeps its last diagnostics while no
   // declaration of the project and no setting changed (bodies of other files may change).
@@ -506,7 +570,9 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     const reuse = fa.reuse;
     delete fa.reuse;
     const rawBytes = fa.rawBytes;
+    const reader = fa.reader;
     delete fa.rawBytes;
+    delete fa.reader;
     if (!reuse) continue;
     if (reuse.sig === sig && !dupUris.has(fa.file.uri)) {
       fa.diagnostics = reuse.diagnostics;
@@ -515,7 +581,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     } else {
       // declarations come from the cache (same content); parse now for binding
       const ex = fa.extractionGap;
-      parseInto(fa, rawBytes);
+      if (!parseFromDisk(fa, rawBytes, reader)) continue;
       fa.extractionGap = ex || fa.extractionGap;
     }
   }

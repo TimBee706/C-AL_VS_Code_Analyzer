@@ -88,6 +88,6 @@ describe('calcheck 0.3.5: output of large projects', () => {
     const root = project();
     calcheck(['check', '--project', root]);
     const r = calcheck(['check', '--project', root, '--timings']);
-    expect(r.stderr).toMatch(/work: 1 file\(s\) read \([\d.]+ MB\), 1 from the declaration cache, 0 parsed, 1 result\(s\) reused, 0 bound/);
+    expect(r.stderr).toMatch(/work: 1 file\(s\) read \([\d.]+ MB\), 0 not read \(size and time unchanged\), 1 from the declaration cache, 0 parsed, 1 result\(s\) reused, 0 bound/);
   });
 });

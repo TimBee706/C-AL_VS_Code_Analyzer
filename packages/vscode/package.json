@@ -2,7 +2,7 @@
   "name": "cal-workbench-vscode",
   "displayName": "C/AL Workbench",
   "description": "Agent-friendly static analysis for C/AL (Navision 4.0 \u2013 NAV 2018): find compile errors in your text exports in VS Code before importing them into C/SIDE.",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "private": true,
   "publisher": "TimoBeermann",
   "license": "MIT",
@@ -269,8 +269,8 @@
     "test:e2e": "node test-e2e/run.mjs"
   },
   "devDependencies": {
-    "@cal-workbench/core": "0.3.7",
-    "@cal-workbench/language-server": "0.3.7",
+    "@cal-workbench/core": "0.3.8",
+    "@cal-workbench/language-server": "0.3.8",
     "@types/vscode": "1.95.0",
     "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "4.1.0",

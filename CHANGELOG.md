@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.8 — Preview (10.12.2026)
+
+Testlauf von 0.3.7 am selben NAV-2016/2018-Export: Der Cache-Lauf (R1) verbrachte rund 6,5 s in
+`parse`, obwohl nichts geparst wurde.
+
+**Wichtig für JSON-Konsumenten (seit 0.3.5):** `--format json` enthält Infos nur mit `--show-info`.
+
+**Schnellerer Cache-Lauf (R1)**
+- Eine Datei, deren Größe und Änderungszeit dem Deklarations-Cache entsprechen, wird nicht mehr
+  gelesen und nicht gehasht. Muss sie doch gebunden werden (z. B. weil sich eine Deklaration in
+  einer anderen Datei geändert hat), wird sie dann gelesen. Dateien, die in den letzten 2 Sekunden
+  geändert wurden, bekommen keinen Zeitstempel im Cache. `--no-cache` erzwingt einen vollen Lauf.
+- Bei einem Cache-Treffer wird die Datei nicht mehr dekodiert (cp850), es wird keine Zeilentabelle
+  aufgebaut und keine UTF-8-Prüfung gemacht. Das geschieht erst, wenn die Datei geparst werden muss.
+- Das Wiederherstellen der Ergebnisse aus dem Cache ist schneller.
+- Synthetisches Projekt mit 9000 Dateien und 227 MB: Phase `parse` im Cache-Lauf 2,9 s → 0,4 s,
+  gesamt 4,6 s → 1,9 s. Ausgabe unverändert (byte-gleiches JSON). Den größten Rest macht jetzt das
+  Laden des Caches (`cache-load`) aus.
+- `--timings`: Die Zeile `work:` nennt zusätzlich die Dateien, die wegen unveränderter Größe und
+  Änderungszeit nicht gelesen wurden. Neue Zeile `parse phase:` mit den Millisekunden für Lesen,
+  Hashen, Cache-Abfrage, Dekodieren und Parsen.
+- Der Cache wird beim ersten Lauf mit 0.3.8 neu aufgebaut (neue Version).
+
+**Meldungen**
+- `CAL0114`: Der `[TryFunction]`-Hinweis erscheint nur noch, wenn nach `Try` ein neues Wort beginnt
+  (`TryCreate`, `Try_Post`), nicht bei `Tryout` oder `Trying` (N8).
+
 ## 0.3.7 — Preview (10.12.2026)
 
 Testlauf von 0.3.6 am selben NAV-2016/2018-Export: 48 Errors und 182 Warnings, nach Prüfung keine

@@ -3,6 +3,7 @@ import { accessSync, constants as fsConstants, existsSync, readFileSync, watch a
 import * as path from 'node:path';
 import picomatch from 'picomatch';
 import {
+  type AnalysisStats,
   AnalysisCancelledError,
   analyzeProject,
   BuildResult,
@@ -619,7 +620,7 @@ async function run(argv: string[]): Promise<number> {
   const gate = { warningsAsErrors: o.warningsAsErrors, strictCoverage: o.strictCoverage };
   // --timings: wall time per phase on stderr, to see where a run spends its time.
   const marks: [string, number][] = [['start', performance.now()]];
-  let runStats: { filesRead: number; bytesRead: number; declarationsFromCache: number; filesParsed: number; resultsReused: number; filesBound: number } | undefined;
+  let runStats: AnalysisStats | undefined;
   const mark = (phase: string) => {
     if (o.timings && marks[marks.length - 1][0] !== phase) marks.push([phase, performance.now()]);
   };
@@ -631,8 +632,10 @@ async function run(argv: string[]): Promise<number> {
       if (runStats) {
         const s = runStats;
         process.stderr.write(
-          `work: ${s.filesRead} file(s) read (${(s.bytesRead / 1048576).toFixed(1)} MB), ${s.declarationsFromCache} from the declaration cache, ${s.filesParsed} parsed, ${s.resultsReused} result(s) reused, ${s.filesBound} bound\n`,
+          `work: ${s.filesRead} file(s) read (${(s.bytesRead / 1048576).toFixed(1)} MB), ${s.filesUnchangedByStamp} not read (size and time unchanged), ${s.declarationsFromCache} from the declaration cache, ${s.filesParsed} parsed, ${s.resultsReused} result(s) reused, ${s.filesBound} bound\n`,
         );
+        const ms = (n: number) => `${Math.round(n)} ms`;
+        process.stderr.write(`parse phase: read ${ms(s.ms.read)}, hash ${ms(s.ms.hash)}, cache lookup ${ms(s.ms.cache)}, decode ${ms(s.ms.decode)}, parse ${ms(s.ms.parse)}\n`);
       }
     });
   }

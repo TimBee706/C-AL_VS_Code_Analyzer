@@ -62,7 +62,7 @@ Source files are never modified by any command.
 | `--no-baseline` | Ignore `analysis.baseline` and report every finding. |
 | `--no-cache` | Neither read nor write the declaration cache. |
 | `--require-config` | Exit 2 when the project has no `calconfig.json` instead of running in exploration mode. Recommended for gates. |
-| `--timings` | Print the wall time per phase (`start`, `cache-load`, `discover`, `parse`, `index`, `bind`, `cache-save`, `output`) to stderr, and for `check` a `work:` line: files read (MB), declarations from the cache, files parsed, results reused, files bound (since 0.3.7). On a warm cache `parse` is reading and hashing the files only (`0 parsed`). Output and exit code are unchanged. |
+| `--timings` | Print the wall time per phase (`start`, `cache-load`, `discover`, `parse`, `index`, `bind`, `cache-save`, `output`) to stderr, and for `check` a `work:` line: files read (MB), files not read because size and modification time match the declaration cache, declarations from the cache, files parsed, results reused, files bound (since 0.3.7); and a `parse phase:` line with the milliseconds spent reading, hashing, looking up the declaration cache, decoding and parsing (since 0.3.8). On a warm cache unchanged files are neither read nor decoded (`0 parsed`); a file whose size and modification time are unchanged is not even read (0.3.8). `--no-cache` forces a full run. Output and exit code are unchanged. |
 | `--warnings-as-errors` | Fail the gate on warnings (severities stay unchanged). |
 | `--strict-coverage` | Fail the gate when coverage is partial. |
 | `--show-info` | Same as `--severity info`. Applies to text and JSON (since 0.3.5). |

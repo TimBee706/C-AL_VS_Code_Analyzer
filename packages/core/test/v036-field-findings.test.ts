@@ -160,4 +160,13 @@ describe('0.3.6: findings of the 0.3.5 run', () => {
       "CAL0114: Procedure 'TryCreateX' has no return value and cannot be used in an expression. Its name suggests a [TryFunction]: check whether the attribute is missing in the export or in the original object.",
     ]);
   });
+  it('N8 (0.3.8): the Try hint needs a word boundary after "Try" (Tryout, Trying get no hint)', async () => {
+    const a = await analyse({
+      'COD50001.txt': codeunit(50001, '            X@1000 : Integer;', '            IF NOT Tryout THEN\n              EXIT;\n            IF NOT Try_Post THEN\n              EXIT;', '    LOCAL PROCEDURE Tryout@2();\n    BEGIN\n    END;\n\n    LOCAL PROCEDURE Try_Post@3();\n    BEGIN\n    END;\n'),
+    });
+    expect(found(a, 'COD50001.txt')).toEqual([
+      "CAL0114: Procedure 'Tryout' has no return value and cannot be used in an expression.",
+      "CAL0114: Procedure 'Try_Post' has no return value and cannot be used in an expression. Its name suggests a [TryFunction]: check whether the attribute is missing in the export or in the original object.",
+    ]);
+  });
 });

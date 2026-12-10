@@ -39,6 +39,8 @@ interface StoredEntry {
   parseErrors: boolean;
   /** Hash of the declarations without source positions (input of the project signature). */
   decl: string;
+  /** Size and modification time (ms) of the file when it was last read: equal values skip reading and hashing. */
+  stamp?: [number, number];
   result?: { sig: string; diagnostics: unknown[]; cov: [number, number, number, number] };
 }
 
@@ -70,11 +72,19 @@ function compact(v: unknown): unknown {
 }
 
 function expand(v: unknown, uri: string, top: boolean): unknown {
-  if (Array.isArray(v)) return v.map((x) => expand(x, uri, top));
-  if (!v || typeof v !== 'object') return v;
+  // hot path of a warm run (every cached file): plain loops, no Object.entries/map allocations
+  if (Array.isArray(v)) {
+    const out = new Array<unknown>(v.length);
+    for (let i = 0; i < v.length; i++) out[i] = expand(v[i], uri, top);
+    return out;
+  }
+  if (v === null || typeof v !== 'object') return v;
+  const src = v as Record<string, unknown>;
   const out: Record<string, unknown> = top ? { uri } : {};
-  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-    if (k === 'location' && Array.isArray(x)) {
+  for (const k in src) {
+    const x = src[k];
+    if (x === null || typeof x !== 'object') out[k] = x;
+    else if (k === 'location' && Array.isArray(x)) {
       const [a, b, c, d] = x as number[];
       out[k] = { uri, range: { start: { line: a, character: b }, end: { line: c, character: d } } };
     } else out[k] = expand(x, uri, false);
@@ -141,6 +151,21 @@ export class DeclarationCache {
     this.used.add(relativePath);
     this.hits++;
     return restore(e);
+  }
+
+  /** Content hash of a file whose size and modification time equal the cached stamp; undefined otherwise. */
+  hashByStamp(relativePath: string, size: number, mtimeMs: number, uri: string): string | undefined {
+    const e = this.entries.get(relativePath);
+    if (!e?.stamp || e.uri !== uri || e.stamp[0] !== size || e.stamp[1] !== mtimeMs) return undefined;
+    return e.sha256;
+  }
+
+  /** Records size and modification time of a file whose entry has the given content hash. */
+  setStamp(relativePath: string, sha256: string, size: number, mtimeMs: number): void {
+    const e = this.entries.get(relativePath);
+    if (!e || e.sha256 !== sha256 || (e.stamp && e.stamp[0] === size && e.stamp[1] === mtimeMs)) return;
+    e.stamp = [size, mtimeMs];
+    this.dirty = true;
   }
 
   set(relativePath: string, entry: Entry, uri = entry.objects[0]?.uri ?? ''): void {
