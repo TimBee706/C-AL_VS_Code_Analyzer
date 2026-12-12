@@ -19,5 +19,6 @@
   "command.configureDefaultBuildTask": "calcheck als Standard-Buildtask verwenden",
   "config.statusBar": "Projektzustand (Profil, Einschränkungen) in der Statusleiste anzeigen.",
   "command.copyCliCommand": "calcheck-Befehlszeile kopieren (für Agenten außerhalb von VS Code)",
+  "config.serverMemory": "Heap-Grenze des Language Servers in MB (Node --max-old-space-size). Eine niedrigere Grenze lässt den Server früher aufräumen und hält den Speicher auf großen Exporten niedrig (0.3.10); 0 nimmt den Node-Standard. Wirkt nach einem Neustart des Language Servers.",
   "config.cliPath": "Stellt die mitgelieferte calcheck-CLI in integrierten Terminals über PATH bereit, damit dort laufende Agenten (GitHub Copilot CLI, Claude Code, ...) `calcheck` aufrufen können. Benötigt Node.js 22.12 oder neuer."
 }

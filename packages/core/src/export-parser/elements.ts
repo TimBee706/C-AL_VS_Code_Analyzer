@@ -259,11 +259,17 @@ function interpretSection(ctx: Ctx, section: SectionNode): void {
   }
 }
 
-function countUnanalysed(props: PropertyNode[]): number {
+function countUnanalysed(props: PropertyNode[], detail?: Record<string, number>, type = ''): number {
   let n = 0;
   for (const p of props) {
     // embedded ACTIONS blocks are counted through their own elements
-    if (!p.section && EXPRESSION_PROPERTIES.has(p.name.toUpperCase())) n++;
+    if (!p.section && EXPRESSION_PROPERTIES.has(p.name.toUpperCase())) {
+      n++;
+      if (detail) {
+        const k = unanalysedPropertyKey(p.name, type);
+        detail[k] = (detail[k] ?? 0) + 1;
+      }
+    }
   }
   return n;
 }
@@ -271,6 +277,12 @@ function countUnanalysed(props: PropertyNode[]): number {
 export interface InterpretResult {
   structuralOnlySections: number;
   unanalysedProperties: number;
+  detail: Record<string, number>;
+}
+
+/** Coverage breakdown key of an expression property that is preserved but not bound (B12). */
+export function unanalysedPropertyKey(name: string, objectType: string): string {
+  return `property ${name.toUpperCase()} not analysed (${objectType})`;
 }
 
 /** Fill `obj.elements` and return the coverage counters of the object. */
@@ -280,9 +292,12 @@ export function interpretObject(obj: ObjectNode): InterpretResult {
   obj.elements = ctx.out;
 
   let structuralOnly = 0;
+  const detail: Record<string, number> = {};
   const visit = (s: SectionNode) => {
     if (s.semanticSupport === 'structural-only') {
       structuralOnly++;
+      const k = `section ${s.name} kept structurally (${obj.type})`;
+      detail[k] = (detail[k] ?? 0) + 1;
       return; // nested content of an uninterpreted region is part of the same boundary
     }
     for (const inner of s.sections ?? []) visit(inner);
@@ -296,9 +311,9 @@ export function interpretObject(obj: ObjectNode): InterpretResult {
 
   let unanalysed = 0;
   for (const s of obj.sections) {
-    if (s.kind === 'properties' && s.name === 'PROPERTIES') unanalysed += countUnanalysed(s.properties ?? []);
-    if (s.kind === 'fields') for (const f of s.fields ?? []) unanalysed += countUnanalysed(f.properties);
+    if (s.kind === 'properties' && s.name === 'PROPERTIES') unanalysed += countUnanalysed(s.properties ?? [], detail, obj.type);
+    if (s.kind === 'fields') for (const f of s.fields ?? []) unanalysed += countUnanalysed(f.properties, detail, obj.type);
   }
-  for (const el of obj.elements) unanalysed += countUnanalysed(el.properties);
-  return { structuralOnlySections: structuralOnly, unanalysedProperties: unanalysed };
+  for (const el of obj.elements) unanalysed += countUnanalysed(el.properties, detail, obj.type);
+  return { structuralOnlySections: structuralOnly, unanalysedProperties: unanalysed, detail };
 }

@@ -136,4 +136,6 @@ export interface ExportParseResult {
    * but not bound in this release. Each one is counted separately (LNG-011).
    */
   unanalysedProperties: number;
+  /** The three counters above by section or property name and object type (0.3.10, B12). */
+  structuralDetail: Record<string, number>;
 }

@@ -780,13 +780,20 @@ function refreshUi(): void {
   }, 200);
 }
 
+function serverExecArgv(): string[] {
+  const mb = vscode.workspace.getConfiguration('calWorkbench').get<number>('languageServer.maxMemoryMB', 1536);
+  return mb && mb > 0 ? [`--max-old-space-size=${Math.round(mb)}`] : [];
+}
+
 async function startClient(): Promise<void> {
   if (client) return;
   const roots = projectRoots();
   if (roots.length === 0) return;
   const serverModule = path.join(__dirname, 'server.js');
   const serverOptions: ServerOptions = {
-    run: { module: serverModule, transport: TransportKind.ipc },
+    // a heap limit makes V8 collect earlier: the live set on a 9000-file export stays below 1 GB, but
+    // without a limit the process grew to 2.5 GB during a cold start (0.3.10, B17)
+    run: { module: serverModule, transport: TransportKind.ipc, options: { execArgv: serverExecArgv() } },
     debug: { module: serverModule, transport: TransportKind.ipc, options: { execArgv: ['--nolazy', '--inspect=6009'] } },
   };
   const clientOptions: LanguageClientOptions = {

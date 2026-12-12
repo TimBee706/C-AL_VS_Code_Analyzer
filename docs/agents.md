@@ -38,7 +38,7 @@ calcheck check --files Codeunit/COD50010.txt --format json   # only the changed 
 2. Exit `0`: done. Warnings alone do not fail the gate.
 3. Exit `1`: fix the `diagnostics[]` with `severity: "error"` — `file`, `range` (zero-based line and
    character, end exclusive), `id`, `message`, `helpUri`. Change only the code they point to.
-4. Exit `2` / `3` / `4`: configuration, policy or timeout problem. **Do not edit C/AL code for it.**
+4. Exit `2` / `3` / `4` / `5`: configuration, policy, timeout or out-of-memory problem (`5`: raise `NODE_OPTIONS=--max-old-space-size`). **Do not edit C/AL code for it.**
    Read `configProblems[]` or run `calcheck doctor --format json`, fix `calconfig.json`, or ask the user.
 5. Re-run until exit `0`. Use `--timeout 600` for unattended runs and `--require-config` so a missing
    `calconfig.json` fails instead of falling back to exploration mode.

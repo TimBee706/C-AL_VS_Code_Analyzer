@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-import { accessSync, constants as fsConstants, existsSync, readFileSync, watch as fsWatch, writeFileSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync, watch as fsWatch, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
+import { spawn } from 'node:child_process';
+import { getHeapStatistics } from 'node:v8';
 import picomatch from 'picomatch';
 import {
   type AnalysisStats,
@@ -130,7 +132,7 @@ Text output: one line per finding, "<file>(<line>,<column>): <severity> <rule>: 
              CAL9001 is shown once per file and name, with the number of occurrences.
 Positions:   text output counts lines and columns from 1; JSON uses LSP ranges counted from 0.
 Exit codes:  0 passed · 1 errors found (gate failed) · 2 configuration/I/O/tool error ·
-             3 blocked policy action · 4 cancelled/timeout.
+             3 blocked policy action · 4 cancelled/timeout · 5 out of memory (heap limit).
 
 calcheck is a static analyser, not the C/SIDE compiler. A passed check does not guarantee that
 the objects compile or import; report wrong findings at
@@ -340,6 +342,9 @@ function printText(result: BuildResult, o: Options): void {
       (c.suppressedByBaseline ? ` · ${c.suppressedByBaseline} known finding(s) suppressed by baseline` : ''),
   );
   if (result.gateReasons?.length) out.push(`Gate failed: ${result.gateReasons.join('; ')}.`);
+  // B5 of the 0.3.9 run: point a passing gate with undeclared names to the strict preset
+  const undeclared = result.diagnostics.filter((d) => (d.id === 'CAL0115' || d.id === 'CAL0116') && d.severity === 'warning').length;
+  if (undeclared) out.push(`Note: ${undeclared} undeclared name(s) (CAL0115/CAL0116) are warnings; with "preset": "gate-strict" in calconfig.json (analysis) they fail the gate.`);
   out.push(
     `Profile: ${result.targetProfile}${c.profileConfirmed ? '' : ' (not confirmed: exploration mode)'} · Files: ${c.filesDiscovered} discovered, ${c.filesParsed} parsed${c.filesChecked !== c.filesDiscovered ? `, ${c.filesChecked} checked (--files)` : ''} · Objects: ${c.objectsIndexed}`,
   );
@@ -436,6 +441,22 @@ function doctor(o: Options): number {
     if (!discovered.files.length) add('sources', 'error', `No source files match sources.include (${loaded.config.sources.include.join(', ')}).`);
     else add('sources', discovered.truncated ? 'warning' : 'ok', `${discovered.files.length} source file(s)${discovered.truncated ? ' (limit reached; narrow sources.include)' : ''}.`);
     if (discovered.nestedProjects.length) add('sources', 'warning', `Nested projects are excluded: ${discovered.nestedProjects.join(', ')}.`);
+    // heap needed for a run without cache (0.3.10, B3: 250 MB of sources ran with 700 MB, not with 450 MB)
+    let bytes = 0;
+    for (const f of discovered.files) {
+      try {
+        bytes += statSync(f.absolutePath).size;
+      } catch {
+        // unreadable files are reported by check
+      }
+    }
+    const need = Math.max(256, Math.ceil((bytes / 1048576) * 3 + 100));
+    const limit = heapLimitMb();
+    add(
+      'memory',
+      limit >= need ? 'ok' : 'warning',
+      `JavaScript heap limit ${limit} MB; a run without cache on ${Math.round(bytes / 1048576)} MB of sources needs about ${need} MB${limit >= need ? '' : ` (raise it with NODE_OPTIONS=--max-old-space-size=${Math.ceil(need / 256) * 256})`}.`,
+    );
     const sample = discovered.files.slice(0, 200);
     const suspicious = sample.filter((f) => {
       try {
@@ -766,7 +787,40 @@ async function run(argv: string[]): Promise<number> {
 // Exported for tests; the list of core rules is used by docs generation later.
 export { run, CORE_RULES };
 
-if (require.main === module) {
+/** Commands that read the whole project and can run out of heap on very large exports. */
+const HEAVY_COMMANDS = new Set(['check', 'build', 'watch', 'baseline', 'rebuild']);
+const heapLimitMb = () => Math.round(getHeapStatistics().heap_size_limit / 1048576);
+
+/**
+ * Runs the command in a child process and turns a V8 heap abort (exit 134, no output) into a
+ * readable message and exit code 5 (0.3.10, B3). CALCHECK_SUPERVISED=0 runs in-process.
+ */
+function supervise(args: string[]): void {
+  const child = spawn(process.execPath, [...process.execArgv, __filename, ...args], { stdio: 'inherit', env: { ...process.env, CALCHECK_SUPERVISED: '0' } });
+  const forward = (sig: NodeJS.Signals) => () => child.kill(sig);
+  process.on('SIGINT', forward('SIGINT'));
+  process.on('SIGTERM', forward('SIGTERM'));
+  child.on('exit', (code, signal) => {
+    const aborted = signal === 'SIGABRT' || code === 134 || code === 3221226505;
+    if (aborted) {
+      process.stderr.write(
+        `calcheck: out of memory: the JavaScript heap limit of ${heapLimitMb()} MB was reached. Raise it, e.g. ` +
+          `NODE_OPTIONS=--max-old-space-size=4096, or check fewer files ('calcheck doctor' estimates the need).\n`,
+      );
+      process.exitCode = EXIT.outOfMemory;
+      return;
+    }
+    process.exitCode = code ?? (signal ? 128 + 2 : EXIT.toolError);
+  });
+  child.on('error', (e) => {
+    process.stderr.write(`calcheck: could not start the analysis process: ${e.message}\n`);
+    process.exitCode = EXIT.toolError;
+  });
+}
+
+if (require.main === module && process.env.CALCHECK_SUPERVISED !== '0' && HEAVY_COMMANDS.has(process.argv[2] ?? '')) {
+  supervise(process.argv.slice(2));
+} else if (require.main === module) {
   run(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;

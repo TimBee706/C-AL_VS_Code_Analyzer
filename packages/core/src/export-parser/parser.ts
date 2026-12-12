@@ -31,6 +31,7 @@ class ExportScanner {
   readonly diagnostics: ParseDiagnostic[] = [];
   structuralOnly = 0;
   payload = 0;
+  private payloadDetail: Record<string, number> = {};
   /** Row nesting depth: FIELDS/KEYS are table definitions only at object level (depth 0). */
   private rowDepth = 0;
   /** Name of the section whose rows are being parsed. */
@@ -120,10 +121,13 @@ class ExportScanner {
     }
     let structuralOnly = 0;
     let unanalysed = 0;
+    const structuralDetail: Record<string, number> = {};
+    for (const [k, v] of Object.entries(this.payloadDetail)) structuralDetail[k] = v;
     for (const obj of objects) {
       const r = interpretObject(obj);
       structuralOnly += r.structuralOnlySections;
       unanalysed += r.unanalysedProperties;
+      for (const [k, v] of Object.entries(r.detail)) structuralDetail[k] = (structuralDetail[k] ?? 0) + v;
     }
     const seen = new Set<string>();
     const diagnostics = this.diagnostics.filter((d) => {
@@ -132,7 +136,7 @@ class ExportScanner {
       seen.add(k);
       return true;
     });
-    return { objects, diagnostics, structuralOnlySections: structuralOnly, payloadSections: this.payload, unanalysedProperties: unanalysed };
+    return { objects, diagnostics, structuralOnlySections: structuralOnly, payloadSections: this.payload, unanalysedProperties: unanalysed, structuralDetail };
   }
 
   /** Type of the object being parsed. */
@@ -248,6 +252,8 @@ class ExportScanner {
       this.i = at + marker.length;
       this.expect('}');
       this.payload++;
+      const pk = `embedded ${name} payload (${this.objectType || 'object'})`;
+      this.payloadDetail[pk] = (this.payloadDetail[pk] ?? 0) + 1;
       return { ...base, kind: 'payload', end: this.i, semanticSupport: 'payload' };
     }
     if (name === 'OBJECT-PROPERTIES' || name === 'PROPERTIES') {

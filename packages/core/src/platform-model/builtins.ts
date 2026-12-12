@@ -5,7 +5,7 @@
  * names are therefore reported as coverage, not as errors, until the model reaches `tested`.
  */
 
-export const PLATFORM_MODEL_VERSION = 'baseline-0.12';
+export const PLATFORM_MODEL_VERSION = 'baseline-0.13';
 
 /** Record data type methods (union over NAV 2009–2018). */
 export const RECORD_METHODS = new Set([
@@ -194,6 +194,27 @@ export const OBJECT_VARIABLE_METHODS: Readonly<Record<'Page' | 'Report' | 'XMLpo
 };
 
 /** Methods of complex simple types, by type name (0.3.9, B12). Names only; arguments are not checked. */
+/**
+ * Result types of system functions and record methods used as values (0.3.10, B7: type checks).
+ * Only results that do not depend on the arguments; anything else stays of unknown type.
+ */
+const results = (type: string, names: string): [string, string][] => names.split(' ').map((n) => [n, type]);
+export const GLOBAL_FUNCTION_RESULT: ReadonlyMap<string, string> = new Map([
+  ...results('TEXT', 'COPYSTR UPPERCASE LOWERCASE DELCHR DELSTR INSSTR CONVERTSTR PADSTR SELECTSTR INCSTR FORMAT STRSUBSTNO COMPANYNAME USERID'),
+  ...results('INTEGER', 'STRLEN STRPOS MAXSTRLEN DATE2DMY DATE2DWY'),
+  ...results('DATE', 'TODAY WORKDATE CALCDATE DMY2DATE DWY2DATE CLOSINGDATE NORMALDATE DT2DATE'),
+  ...results('TIME', 'TIME DT2TIME'),
+  ...results('DATETIME', 'CURRENTDATETIME CREATEDATETIME'),
+  ...results('BOOLEAN', 'CONFIRM GUIALLOWED'),
+]);
+export const RECORD_METHOD_RESULT: ReadonlyMap<string, string> = new Map([
+  ...results('BOOLEAN', 'FIND FINDFIRST FINDLAST FINDSET GET INSERT MODIFY DELETE RENAME ISEMPTY HASFILTER ISTEMPORARY WRITEPERMISSION READPERMISSION'),
+  ...results('INTEGER', 'COUNT COUNTAPPROX NEXT FIELDNO'),
+  ...results('TEXT', 'TABLENAME TABLECAPTION GETFILTER GETFILTERS FIELDCAPTION FIELDNAME GETVIEW CURRENTKEY'),
+]);
+/** Simple types without any methods: `Flag.FINDSET` on a Boolean is an error (CAL0120). */
+export const TYPES_WITHOUT_METHODS: ReadonlySet<string> = new Set(['BOOLEAN', 'INTEGER', 'DECIMAL', 'BIGINTEGER', 'DATE', 'TIME', 'DATETIME']);
+
 export const SIMPLE_TYPE_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['DIALOG', new Set(['OPEN', 'UPDATE', 'CLOSE', 'INPUT', 'HIDESUBSEQUENTDIALOGS', 'LOGERROR'])],
   [

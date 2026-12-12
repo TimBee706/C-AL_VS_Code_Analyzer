@@ -79,6 +79,7 @@ CLI reference: [docs/cli.md](https://github.com/TimBee706/C-AL_VS_Code_Analyzer/
 | `calWorkbench.liveAnalysis.debounceMs` | 300 | Delay before live analysis runs after an edit. |
 | `calWorkbench.statusBar.enabled` | true | Show the project state in the status bar. |
 | `calWorkbench.cli.addToTerminalPath` | true | Put `calcheck` on the `PATH` of integrated terminals. |
+| `calWorkbench.languageServer.maxMemoryMB` | 1536 | Heap limit of the language server in MB (0 = Node default). Keeps memory low on large exports; raise it if the server runs out of memory. |
 
 Project settings live in `calconfig.json` (validated by a JSON schema): target version, source globs,
 code page, rules, baseline and `platform.objects` for objects that exist in the database but not in

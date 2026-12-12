@@ -9,7 +9,7 @@ import { CalDiagnostic, helpUriFor, sortDiagnostics } from '../analyzers/diagnos
 import { extractObjectSymbol } from '../symbols/extract';
 import { ProjectIndex } from '../symbols/index-store';
 import type { ObjectSymbol } from '../symbols/model';
-import { Binder, BindResult } from '../binder/binder';
+import { Binder, BindResult, trackMemberNames } from '../binder/binder';
 import { TOOL_VERSION } from '../version';
 import { PLATFORM_MODEL_VERSION } from '../platform-model/builtins';
 import { findProfile, TargetProfile } from '../platform-model/profiles';
@@ -20,7 +20,7 @@ import { runCops } from '../analyzers/cops';
 import { actionToSeverity, COP_RULE_BY_ID, copHelpUri, RuleInfo } from '../analyzers/rules';
 import { ruleCatalog } from './ruleset';
 import { CONFIG_FILE, loadConfig, LoadedConfig, locateConfigProblem } from './config';
-import { DeclarationCache, declarationHash, FileResult } from './decl-cache';
+import { bloomMayContain, DeclarationCache, declarationHash, FileResult, MemberChange, nameBloom } from './decl-cache';
 import { applyBaseline, loadBaseline } from './baseline';
 import { ExternalObjects } from '../platform-model/system-objects';
 
@@ -413,7 +413,7 @@ function profileDiagnostics(file: SourceFile, node: ObjectNode, profile: TargetP
   return out;
 }
 
-type Pending = FileAnalysis & { cachedObjects?: ObjectSymbol[]; reuse?: FileResult; rawBytes?: Buffer; reader?: () => Buffer; reused?: FileResult['cov']; cov?: FileResult['cov']; reparse?: boolean; extracted?: ObjectSymbol; covDetail?: Record<string, number>; reusedDetail?: Record<string, number> };
+type Pending = FileAnalysis & { cachedObjects?: ObjectSymbol[]; reuse?: FileResult; rawBytes?: Buffer; reader?: () => Buffer; reused?: FileResult['cov']; cov?: FileResult['cov']; reparse?: boolean; extracted?: ObjectSymbol; covDetail?: Record<string, number>; reusedDetail?: Record<string, number>; names?: string; refresh?: boolean };
 
 export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnalysis> {
   const root = path.resolve(opts.root);
@@ -552,6 +552,12 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   opts.onProgress?.({ phase: 'parse', done: total, total });
 
   // declarations (PKG-005: all declarations before any binding)
+  // changed declarations by member name, against the cached version (0.3.10, B2)
+  const changes = new Map<ObjectSymbol, MemberChange>();
+  const noteChange = (fa: FileAnalysis, sym: ObjectSymbol) => {
+    const c = opts.declarationCache?.memberChanges(fa.file.relativePath, [sym], fa.extractionGap);
+    if (c && !c.header) changes.set(sym, c);
+  };
   const index = new ProjectIndex();
   index.external = new ExternalObjects(config.platform.objects);
   index.extraFunctions = new Set(config.platform.functions.map((f) => f.toUpperCase()));
@@ -574,6 +580,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
       delete (fa as Pending).extracted;
       fa.objects.push(extracted);
       index.add(extracted);
+      noteChange(fa, extracted);
       opts.declarationCache?.set(fa.file.relativePath, { sha256: fa.file.hash, objects: [extracted], extractionGap: fa.extractionGap, parseErrors: false }, fa.file.uri);
       continue;
     }
@@ -585,6 +592,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     const sym = extractObjectSymbol(fa.file, node, fa.extractionGap);
     fa.objects.push(sym);
     index.add(sym);
+    noteChange(fa, sym);
     if (!fa.file.overlay) opts.declarationCache?.set(fa.file.relativePath, { sha256: fa.file.hash, objects: [sym], extractionGap: fa.extractionGap, parseErrors: false }, fa.file.uri);
   }
   opts.onProgress?.({ phase: 'index', done: index.size, total });
@@ -610,11 +618,18 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   };
   const depHash = (deps: string[]): string => sha256(deps.map((d) => `${d}=${index.dependencyState(d, hashOf)}`).join('\n'));
   const dupUris = new Set([...index.duplicates.values()].flatMap((d) => d.map((o) => o.uri)));
+  // Rule actions (preset, ruleset, analyzers) are applied after binding and stored results hold the
+  // diagnostics before them, so a change of preset or ruleset reuses results (0.3.10, B16). Only the
+  // settings that change binding and the set of cops that run are part of the signature.
+  const rules = ruleCatalog(config.analysis, loaded.ruleset);
+  const ruleById = new Map(rules.map((r) => [r.id.toUpperCase(), r]));
+  const activeCops = new Set(rules.filter((r) => r.analyzer !== 'core' && r.effectiveAction !== 'None').map((r) => r.id));
   const sig = opts.declarationCache
     ? sha256(
         JSON.stringify([
-          loaded.hash,
-          loaded.ruleset?.rawText ?? null,
+          'raw-1',
+          { ...config, analysis: null },
+          [...activeCops].sort(),
           loaded.profileConfirmed,
         ]),
       )
@@ -627,11 +642,25 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     delete fa.rawBytes;
     delete fa.reader;
     if (!reuse) continue;
-    if (reuse.sig === sig && reuse.deps && reuse.depHash === depHash(reuse.deps) && !dupUris.has(fa.file.uri)) {
+    let valid = reuse.sig === sig && !!reuse.deps && !dupUris.has(fa.file.uri) && reuse.depHash === depHash(reuse.deps!);
+    // A declaration it depends on changed only in fields or procedures this file never looked up
+    // (renamed field in a table used by 577 files, B2): the result stays valid. The hashes before
+    // the change must give the stored state.
+    if (!valid && reuse.sig === sig && reuse.deps && reuse.names && changes.size && !dupUris.has(fa.file.uri)) {
+      const names = reuse.names;
+      const before = (o: ObjectSymbol) => {
+        const c = changes.get(o);
+        return c && ![...c.names].some((n) => bloomMayContain(names, n)) ? c.oldHash : hashOf(o);
+      };
+      valid = reuse.depHash === sha256(reuse.deps.map((d) => `${d}=${index.dependencyState(d, before)}`).join('\n'));
+      if (valid) fa.refresh = true;
+    }
+    if (valid) {
       fa.diagnostics = reuse.diagnostics;
       fa.reused = reuse.cov;
       fa.reusedDetail = reuse.detail ?? {};
       fa.deps = reuse.deps;
+      fa.names = reuse.names;
       stats.resultsReused++;
     } else {
       // declarations come from the cache (same content); parse now for binding
@@ -667,9 +696,6 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
 
   // bind, optional cops and per-file coverage (S06, ANA-005/ANA-007). Syntax trees, bindings and
   // decoded text of files nobody needs afterwards are released right away (0.3.9, B3: peak memory).
-  const rules = ruleCatalog(config.analysis, loaded.ruleset);
-  const ruleById = new Map(rules.map((r) => [r.id.toUpperCase(), r]));
-  const activeCops = new Set(rules.filter((r) => r.analyzer !== 'core' && r.effectiveAction !== 'None').map((r) => r.id));
   const computeCov = (fa: FileAnalysis): FileResult['cov'] => {
     const c: FileResult['cov'] = [0, 0, 0, 0];
     if (fa.parse) c[0] += fa.parse.structuralOnlySections + fa.parse.payloadSections + fa.parse.unanalysedProperties - (fa.bind?.coverage.boundProperties ?? 0);
@@ -684,8 +710,17 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   const computeDetail = (fa: FileAnalysis): Record<string, number> => {
     const d: Record<string, number> = { ...(fa.bind?.coverage.breakdown ?? {}) };
     if (fa.parse) {
+      // by section or property name and object type (0.3.10, B12; before one group of 13619 on the export)
       const n = fa.parse.structuralOnlySections + fa.parse.payloadSections + fa.parse.unanalysedProperties - (fa.bind?.coverage.boundProperties ?? 0);
-      if (n) d['unsupportedConstructs: properties and sections kept structurally (not analysed)'] = n;
+      const bound = fa.bind?.coverage.boundDetail ?? {};
+      let sum = 0;
+      for (const [k, v] of Object.entries(fa.parse.structuralDetail ?? {})) {
+        const left = v - (bound[k] ?? 0);
+        if (left <= 0) continue;
+        d[`unsupportedConstructs: ${k}`] = (d[`unsupportedConstructs: ${k}`] ?? 0) + left;
+        sum += left;
+      }
+      if (n !== sum && n - sum > 0) d['unsupportedConstructs: other properties and sections kept structurally'] = n - sum;
     }
     return d;
   };
@@ -705,12 +740,16 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
       await slice();
       // record which objects the binding looks up: the result stays valid while they are unchanged (B2)
       index.tracker = new Set();
+      const names = new Set<string>();
+      trackMemberNames(names);
       const binder = new Binder(fa.file, fa.parse.objects[0], sym, index);
       try {
         fa.bind = binder.bind();
       } finally {
         fa.deps = [...index.tracker].sort();
         index.tracker = undefined;
+        trackMemberNames(undefined);
+        fa.names = nameBloom(names);
       }
       stats.filesBound++;
       fa.diagnostics.push(...fa.bind.diagnostics);
@@ -732,7 +771,13 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     if (retain === 'none' || (retain === 'overlays' && !fa.file.overlay)) releaseSyntax(fa);
   }
   opts.onProgress?.({ phase: 'bind', done: bound, total: index.size });
-  for (const fa of files) if (!(fa as Pending).reused) fa.diagnostics = applyRuleActions(fa.diagnostics, ruleById);
+  // results to store keep the diagnostics before rule actions (B16)
+  const raw = new Map<FileAnalysis, CalDiagnostic[]>();
+  for (const fa of files) {
+    if (!(fa as Pending).reused) fa.diagnostics = dedupeDiagnostics(fa.diagnostics);
+    raw.set(fa, fa.diagnostics);
+    fa.diagnostics = applyRuleActions(fa.diagnostics, ruleById);
+  }
 
   const coverage: Coverage = {
     status: 'complete-for-supported-scope',
@@ -787,9 +832,12 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
   for (const fa of files) fa.diagnostics = dedupeDiagnostics(fa.diagnostics);
   if (opts.declarationCache && sig) {
     for (const fa of files) {
-      if (!fa.checked || fa.file.overlay || dupUris.has(fa.file.uri) || (fa as Pending).reused) continue;
+      if (!fa.checked || fa.file.overlay || dupUris.has(fa.file.uri)) continue;
+      const p = fa as Pending;
+      // reused results are stored again only when they were kept across a member change (new hashes)
+      if (p.reused && !p.refresh) continue;
       const deps = fa.deps ?? [];
-      opts.declarationCache.setResult(fa.file.relativePath, { sig, diagnostics: fa.diagnostics, cov: fileCov(fa), detail: fileDetail(fa), deps, depHash: depHash(deps) });
+      opts.declarationCache.setResult(fa.file.relativePath, { sig, diagnostics: raw.get(fa) ?? [], cov: fileCov(fa), detail: fileDetail(fa), deps, depHash: depHash(deps), names: p.names });
     }
   }
   let diagnostics = sortDiagnostics([...configDiagnostics(root, loaded, uriFor), ...rulesetDiagnostics(loaded, uriFor), ...files.flatMap((f) => f.diagnostics)]);

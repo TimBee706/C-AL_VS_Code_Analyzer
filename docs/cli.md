@@ -130,7 +130,11 @@ same as `Gate failed: …`.
 | `2` | Configuration, I/O or tool error (`calconfig.json`, ruleset, unknown `--files`, `sources.include` matches no file, `analysis.baseline` file missing, no `calconfig.json` with `--require-config`). | Fix the configuration; **not** the C/AL code. `calcheck doctor` helps. |
 | `3` | Blocked policy action (e.g. output folder not owned by the tool). | Check the paths. |
 | `4` | Cancelled or `--timeout` reached. | Re-run, longer timeout. |
-| `134` | Node.js ran out of memory (not a calcheck exit code). | Should not happen since 0.3.9 (a cold run of 9000 files / 250 MB needs about 0.5 GB heap). Report it; as a workaround start Node with `--max-old-space-size=4096`. |
+| `5` | Out of memory: the JavaScript heap limit was reached (since 0.3.10; before, Node ended with `134` and no message). The C/AL code was not judged. | Raise the limit, e.g. `NODE_OPTIONS=--max-old-space-size=2048`. `calcheck doctor` prints the limit and the estimated need (about 3 × the source size + 100 MB for a run without cache; 250 MB of sources ran with 700 MB, not with 450 MB). |
+
+`check`, `build`, `rebuild`, `baseline` and `watch` run the analysis in a child process so that an
+out-of-memory abort can be reported as exit `5`; Node still prints its own memory trace before the
+calcheck message. `CALCHECK_SUPERVISED=0` runs in one process (exit `134` on out of memory).
 
 ### Gates: the `gate-strict` preset (0.3.9)
 
@@ -139,6 +143,14 @@ suggestion) is a warning: the platform model might lack a system function. For a
 `"analysis": { "preset": "gate-strict" }` (or `calcheck init --preset gate-strict`): both rules become
 errors, so the gate fails. The optional cops keep their `legacy-safe` actions. A ruleset entry still
 wins over the preset. `calcheck rules CAL0116` shows the effective action and its source.
+
+Since 0.3.10 a passing text run with such warnings ends with a one-line note pointing to `gate-strict`.
+Changing the preset or the ruleset no longer re-binds the project: stored results keep the findings
+before rule actions, and the new actions are applied to them (a switch between `legacy-safe` and
+`gate-strict` takes as long as a warm run). Only enabling or disabling cops re-checks the files.
+
+Recommended gate for agents: `calcheck check --files <changed files> --format json --require-config`
+with `gate-strict`; exit `0` passed, `1` errors, `2` configuration, `4` timeout, `5` out of memory.
 
 ## Fast checks of changed files
 
@@ -150,7 +162,8 @@ first run. The cache `.calbuild/cache/declarations.json` makes the following run
 2. **Full check again:** files that did not change keep their last result as long as none of the
    declarations they look up changed (since 0.3.9; before, any declaration of the project). Editing a
    procedure body only re-checks that file; renaming a field re-checks the table and the files that
-   use it. The result is the same as with `--no-cache`. A file whose size, modification time and
+   looked that field name up (since 0.3.10; before, every file that used the table). A change of
+   anything else in a table (its name, properties, keys) still re-checks every file that uses it. The result is the same as with `--no-cache`. A file whose size, modification time and
    change time (set by the file system on every write) equal the cached values is not read at all.
 3. **`calcheck check --files <changed files>`** checks only these files; declarations of the other
    files come from the cache (files that changed on disk are parsed again automatically). The result
@@ -158,7 +171,21 @@ first run. The cache `.calbuild/cache/declarations.json` makes the following run
 
 The cache is safe to delete at any time; `--no-cache` disables it. The VS Code extension (language
 server) reads and writes the same cache since 0.3.9: after one `calcheck check` the editor starts in
-seconds on large exports, and an edit re-checks only the changed file and its dependents.
+seconds on large exports, and an edit re-checks only the changed file and its dependents. Without a
+cache the server checks the open files first and publishes their diagnostics, then analyses the rest
+(0.3.10).
+
+Notes on the cache:
+
+* The first run (`L1`) already records size, modification and change time of every file older than
+  two seconds; the second run reads nothing. Files written in the last two seconds are hashed again
+  in the next run.
+* A checkout or a copy (`cp -p`, `robocopy`) changes the change time of every file: the next run
+  reads and hashes all files once, but parses only those whose content changed (on 250 MB a few
+  seconds).
+* The cache is keyed by paths relative to the project (since 0.3.10). A project copied or restored
+  to another path, e.g. a CI cache of `.calbuild/cache`, keeps its cache; before 0.3.10 the whole
+  project was analysed again.
 
 ## Less noise: rules, baseline, platform objects
 

@@ -9,6 +9,7 @@ import type {
   VariableDecl,
 } from '../cal-parser/ast';
 import type { ObjectNode, ObjectType, PropertyNode } from '../export-parser/model';
+import { unanalysedPropertyKey } from '../export-parser/elements';
 import type { SourceFile } from '../source-model/source-file';
 import type { Range } from '../source-model/line-map';
 import type { CalDiagnostic } from '../analyzers/diagnostics';
@@ -25,6 +26,9 @@ import {
   QUERY_COLUMN_METHODS,
   RECORD_METHOD_ARITY,
   SIMPLE_TYPE_METHODS,
+  GLOBAL_FUNCTION_RESULT,
+  RECORD_METHOD_RESULT,
+  TYPES_WITHOUT_METHODS,
   RECORD_FIELD_ARGUMENTS,
   RECORD_METHODS,
   SYSTEM_OPTION_TYPES,
@@ -57,6 +61,8 @@ export interface BindCoverage {
   unresolvedStaticReferences: number;
   /** Expression properties (SourceExpr) that were parsed and bound (subtracted from the parser count). */
   boundProperties: number;
+  /** Bound expression properties by breakdown key of the parser (B12). */
+  boundDetail: Record<string, number>;
   /** Counts per counter and construct, e.g. `unsupportedConstructs: methods of DIALOG` (0.3.9, B12). */
   breakdown: Record<string, number>;
 }
@@ -112,6 +118,33 @@ interface Typed {
 }
 
 const UNKNOWN: TypeInfo = { kind: 'unknown' };
+const COMPARISON_OPERATORS = new Set(['=', '<>', '<', '>', '<=', '>=']);
+const DATE_TIME = new Set(['date', 'time', 'datetime']);
+/** Kind of a value for the type checks of B7; undefined where conversions are possible or unknown. */
+function typeCategory(t: TypeInfo): string | undefined {
+  if (t.kind === 'record') return 'record';
+  if (t.kind !== 'simple') return undefined;
+  switch (t.name.toUpperCase()) {
+    case 'TEXT':
+    case 'CODE':
+    case 'STRING':
+      return 'text';
+    case 'INTEGER':
+    case 'DECIMAL':
+    case 'BIGINTEGER':
+      return 'number';
+    case 'BOOLEAN':
+      return 'boolean';
+    case 'DATE':
+      return 'date';
+    case 'TIME':
+      return 'time';
+    case 'DATETIME':
+      return 'datetime';
+    default:
+      return undefined;
+  }
+}
 /**
  * Object types whose code scopes can be complete, so that an unknown name is undeclared (CAL0116).
  * Forms, pages and reports were added in 0.3.2 and removed again in 0.3.3: their implicit names
@@ -141,14 +174,36 @@ const ACTION_TYPE: TypeInfo = { kind: 'option', members: ['OK', 'Cancel', 'Looku
 /** Simple types that can never be indexed (Text/Code allow character access). */
 const NON_INDEXABLE = new Set(['INTEGER', 'BIGINTEGER', 'DECIMAL', 'BOOLEAN', 'DATE', 'TIME', 'DATETIME', 'OPTION', 'GUID']);
 
+/**
+ * Member names looked up in objects while a file is bound (0.3.10, B2): a stored result stays
+ * valid when another object changes only in fields or procedures this file never looked up.
+ * `*` stands for "all members".
+ */
+let memberNames: Set<string> | undefined;
+export function trackMemberNames(names: Set<string> | undefined): void {
+  memberNames = names;
+}
+
+/** Member map that records the names it is asked for. */
+class TrackedMap<V> extends Map<string, V> {
+  override get(k: string): V | undefined {
+    memberNames?.add(k);
+    return super.get(k);
+  }
+  override has(k: string): boolean {
+    memberNames?.add(k);
+    return super.has(k);
+  }
+}
+
 const lookupCache = new WeakMap<ObjectSymbol, { fields: Map<string, FieldSymbol>; procedures: Map<string, ProcedureSymbol>; globals: Map<string, VariableSymbol> }>();
 
 function lookups(o: ObjectSymbol) {
   let l = lookupCache.get(o);
   if (!l) {
     l = {
-      fields: new Map(o.fields.map((f) => [f.name.toUpperCase(), f])),
-      procedures: new Map(o.procedures.map((p) => [p.name.toUpperCase(), p])),
+      fields: new TrackedMap(o.fields.map((f) => [f.name.toUpperCase(), f])),
+      procedures: new TrackedMap(o.procedures.map((p) => [p.name.toUpperCase(), p])),
       globals: new Map(o.globals.map((g) => [g.name.toUpperCase(), g])),
     };
     lookupCache.set(o, l);
@@ -165,7 +220,7 @@ export class Binder {
   private readonly references: Reference[] = [];
   private readonly scopes: CodeScope[] = [];
   private readonly diagnostics: CalDiagnostic[] = [];
-  private readonly coverage: BindCoverage = { unresolvedNames: 0, unsupportedConstructs: 0, missingExternalMetadata: 0, unresolvedStaticReferences: 0, boundProperties: 0, breakdown: {} };
+  private readonly coverage: BindCoverage = { unresolvedNames: 0, unsupportedConstructs: 0, missingExternalMetadata: 0, unresolvedStaticReferences: 0, boundProperties: 0, breakdown: {}, boundDetail: {} };
 
   /** Counts a coverage gap with the construct behind it (labels name platform constructs only). */
   private gap(counter: 'unresolvedNames' | 'unsupportedConstructs' | 'missingExternalMetadata' | 'unresolvedStaticReferences', construct: string): void {
@@ -227,7 +282,10 @@ export class Binder {
       if (section.kind === 'code' && section.code) {
         const code = section.code;
         for (const v of code.variables) this.checkDeclaredType(v.type);
-        for (const p of code.procedures) this.bindProcedure(p, objectRecord, globals);
+        // procedures of a report whose request page has a SourceTable: that record is the implicit one
+        // (a NAV 2018 standard report uses its fields unqualified in global procedures; 0.3.10, B11)
+        const procRecord = objectRecord ?? (this.node.type === 'Report' ? this.requestRecordCtx() : undefined);
+        for (const p of code.procedures) this.bindProcedure(p, procRecord, globals);
       }
       if (section.kind === 'properties' && section.name === 'PROPERTIES') {
         for (const prop of section.properties ?? []) this.bindTriggerProperty(prop, objectRecord, globals);
@@ -424,12 +482,19 @@ export class Binder {
     return undefined;
   }
 
+  /** A preserved expression property that was bound after all (subtracted from the parser's count). */
+  private bound(prop: PropertyNode): void {
+    this.coverage.boundProperties++;
+    const k = unanalysedPropertyKey(prop.name, this.node.type);
+    this.coverage.boundDetail[k] = (this.coverage.boundDetail[k] ?? 0) + 1;
+  }
+
   /** SourceExpr is a C/AL expression in the element's context (LNG-011). */
   private bindSourceExpr(prop: PropertyNode, ctx: RecordCtx | undefined, globals: Map<string, VariableSymbol>): void {
     if (!prop.value) return;
     const res = parseStandaloneExpression(this.file.text, prop.valueSpan.start, prop.valueSpan.end);
     if (res.errors.length > 0) return; // stays counted as an unanalysed property
-    this.coverage.boundProperties++;
+    this.bound(prop);
     this.visit(res.node, this.newScope(ctx), globals);
   }
 
@@ -608,8 +673,11 @@ export class Binder {
         break;
       case 'assign': {
         const target = this.visitTarget(s.target, scope, globals);
-        expr(s.value);
-        if (target && s.operator === ':=') this.checkLiteralAssignment(target, s.value);
+        const value = expr(s.value);
+        if (target && s.operator === ':=') {
+          this.checkLiteralAssignment(target, s.value);
+          this.checkTypeCompatibility(target.type, value, s.value);
+        }
         break;
       }
       case 'expr': {
@@ -1022,6 +1090,10 @@ export class Binder {
         this.addRef(member, target);
         return { type: UNKNOWN, target };
       }
+      if (TYPES_WITHOUT_METHODS.has(t.name.toUpperCase())) {
+        this.report('CAL0120', 'warning', 'core', `'${member.name}' cannot be called on a value of type ${formatType(t)}; this type has no methods.`, member);
+        return { type: UNKNOWN, unknownMember: true };
+      }
       this.gap('unsupportedConstructs', `methods of ${t.name}`);
     }
     void receiverSpan;
@@ -1085,6 +1157,13 @@ export class Binder {
       if (t.recordMethod && t.recordMethod.ctx.status === 'found') {
         const arity = RECORD_METHOD_ARITY.get(t.recordMethod.name);
         if (arity) this.checkArity(arity[0], arity[1], 0, t.recordMethod.name, e);
+        const result = RECORD_METHOD_RESULT.get(t.recordMethod.name);
+        if (result) return { ...t, type: { kind: 'simple', name: result } };
+      }
+      // TODAY, STRLEN without parentheses: the result of the system function (B7)
+      if (e.kind === 'ident' && t.target?.kind === 'builtin' && !t.target.receiver) {
+        const result = GLOBAL_FUNCTION_RESULT.get(t.target.name);
+        if (result) return { ...t, type: { kind: 'simple', name: result } };
       }
     }
     return t;
@@ -1149,6 +1228,7 @@ export class Binder {
             }
             // L5: a literal of an incompatible type passed by value (Integer parameter, 'txt' argument)
             if (arg && !param.byRef) this.checkLiteralAssignment({ type: param.type }, arg, `parameter '${param.name}'`);
+            if (arg) this.checkTypeCompatibility(param.type, argTypes[i], arg, `parameter '${param.name}'`);
           });
           const p = callee.target.procedure;
           return { type: p.returnType ?? UNKNOWN, noValue: p.returnType || p.returnTypeText ? undefined : p.name };
@@ -1156,10 +1236,14 @@ export class Binder {
         if (callee.recordMethod) {
           const arity = RECORD_METHOD_ARITY.get(callee.recordMethod.name);
           if (arity) this.checkArity(arity[0], arity[1], e.args.length, callee.recordMethod.name, e.callee);
+          const result = callee.recordMethod.ctx.status === 'found' ? RECORD_METHOD_RESULT.get(callee.recordMethod.name) : undefined;
+          if (result) return { type: { kind: 'simple', name: result } };
         } else if (e.callee.kind === 'ident' && callee.target?.kind === 'builtin' && !callee.target.receiver) {
           // system functions (B6, 0.3.9): before, only checked when an own procedure hid the name
           const arity = GLOBAL_FUNCTION_ARITY.get(callee.target.name);
           if (arity) this.checkArity(arity[0], arity[1], e.args.length, callee.target.name, e.callee);
+          const result = GLOBAL_FUNCTION_RESULT.get(callee.target.name);
+          if (result) return { type: { kind: 'simple', name: result } };
         }
         return { type: UNKNOWN };
       }
@@ -1268,8 +1352,14 @@ export class Binder {
           rights.push(left.right);
           left = left.left;
         }
-        this.visit(left, scope, globals);
-        for (let i = rights.length - 1; i >= 0; i--) this.visit(rights[i], scope, globals);
+        const lt = this.visit(left, scope, globals);
+        const rts: Typed[] = [];
+        for (let i = rights.length - 1; i >= 0; i--) rts.push(this.visit(rights[i], scope, globals));
+        // `Rec.Code = TRUE`: a comparison of a Boolean or a record with a value of another kind (B7)
+        if (rights.length === 1 && COMPARISON_OPERATORS.has(e.operator)) {
+          this.checkComparison(lt, rts[0], e);
+          return { type: { kind: 'simple', name: 'BOOLEAN' } };
+        }
         return { type: UNKNOWN };
       }
       case 'paren':
@@ -1360,6 +1450,36 @@ export class Binder {
     return e.kind === 'errorExpr';
   }
 
+  /**
+   * Values of clearly incompatible kinds (0.3.10, B7, CAL0119): record and non-record, records of
+   * different tables, Boolean and text/number/date/time, text and number/date/time, ... Types the
+   * model does not know (options, Char, Variant, DotNet, results of most functions) are not checked;
+   * literals assigned to simple types stay CAL0108.
+   */
+  private checkTypeCompatibility(target: TypeInfo, value: Typed | undefined, expr: Expression, to?: string): void {
+    if (!value) return;
+    const isLiteral = expr.kind === 'literal' || (expr.kind === 'unary' && expr.operand.kind === 'literal');
+    if (isLiteral && target.kind === 'simple') return;
+    const a = typeCategory(target);
+    const b = typeCategory(value.type);
+    if (!a || !b) return;
+    let bad = a !== b && !(DATE_TIME.has(a) && DATE_TIME.has(b) && (a === 'datetime' || b === 'datetime'));
+    if (!bad && a === 'record' && target.kind === 'record' && value.type.kind === 'record') {
+      bad = target.tableId !== undefined && value.type.tableId !== undefined && target.tableId !== value.type.tableId;
+    }
+    if (!bad) return;
+    this.report('CAL0119', 'warning', 'core', `A value of type ${formatType(value.type)} cannot be ${to ? `passed to ${to} of type` : 'assigned to'} ${formatType(target)}.`, expr);
+  }
+
+  /** `Rec.Code = TRUE`, `Flag <> 'x'`, `Rec = 1`: only Boolean and record comparisons (B7). */
+  private checkComparison(left: Typed, right: Typed, e: Expression): void {
+    const a = typeCategory(left.type);
+    const b = typeCategory(right.type);
+    if (!a || !b || a === b) return;
+    if (a !== 'boolean' && b !== 'boolean' && a !== 'record' && b !== 'record') return;
+    this.report('CAL0119', 'warning', 'core', `A value of type ${formatType(left.type)} cannot be compared with a value of type ${formatType(right.type)}.`, e);
+  }
+
   /** Literal assigned to an incompatible simple type, or a text literal longer than the target. */
   private checkLiteralAssignment(target: Typed, value: Expression, to?: string): void {
     const lit = value.kind === 'literal' ? value : value.kind === 'unary' && value.operand.kind === 'literal' ? value.operand : undefined;
@@ -1412,6 +1532,11 @@ export class Binder {
     }
     // Qry.Code after Qry.READ: the value of a column (0.3.5)
     if (t.objectType === 'Query' && obj && this.queryColumn(obj, member.name)) return { type: UNKNOWN };
+    // all columns of the query are known: an unknown member is a mistake, not a boundary (0.3.10, B20)
+    if (t.objectType === 'Query' && obj && obj.extraction === 'complete' && !member.quoted) {
+      this.report('CAL0121', 'warning', 'core', `'${member.name}' is neither a column nor a procedure of Query ${obj.id} "${obj.name}", nor a Query method.`, member);
+      return { type: UNKNOWN, unknownMember: true };
+    }
     // The method lists are not exhaustive: an unknown member is a boundary, not an error.
     this.gap('unresolvedNames', `unknown member of a ${t.objectType} variable (CAL9001)`);
     this.report('CAL9001', 'info', 'coverage', `'${member.name}' is neither a procedure of ${t.objectType} ${t.id ?? t.name ?? '?'} nor a modelled ${t.objectType} method; checks depending on it are skipped.`, member, 'heuristic');
@@ -1474,7 +1599,7 @@ export class Binder {
     const raw = text ?? this.file.text.slice(prop.valueSpan.start, prop.valueSpan.end);
     const targets = parseTableRelation(raw);
     if (!targets) return; // analysis boundary
-    this.coverage.boundProperties++;
+    this.bound(prop);
     const span = (n: RelName) => ({ start: base + n.start, end: base + n.end });
     const own = ownTableField && this.self.extraction === 'complete' ? this.self : undefined;
     const checkField = (table: ObjectSymbol, n: RelName, what: string) => {
@@ -1485,7 +1610,7 @@ export class Binder {
       const field =
         l.fields.get(exact) ??
         l.fields.get(n.name.toUpperCase()) ??
-        table.fields.find((f) => f.name.replace(/\s+/g, ' ').trim().toUpperCase() === n.name.toUpperCase());
+        (memberNames?.add('*'), table.fields.find((f) => f.name.replace(/\s+/g, ' ').trim().toUpperCase() === n.name.toUpperCase()));
       if (field) this.addRef(span(n), { kind: 'field', object: table, field });
       // the message quotes the source text (`Contact  No.` with two blanks), the lookup is whitespace-normalised
       else this.report('CAL0101', 'error', 'core', `'${raw.slice(n.start, n.end).replace(/^"|"$/g, '')}' is not a field of Table ${table.id} "${table.name}" (${what}).`, span(n));

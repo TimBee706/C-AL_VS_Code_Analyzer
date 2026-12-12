@@ -113,7 +113,8 @@ ${OP}  PROPERTIES
         '      IF Qry.OPEN THEN\n        WHILE Qry.READ DO BEGIN\n          Dec := Qry.Field_4;\n          Dec := Qry.Sum_Field2;\n          Dec := Qry.Field_5;\n        END;',
       ),
     });
-    expect(found(a, 'COD50006.txt')).toEqual(["CAL9001: 'Field_5' is neither a procedure of Query 50000 nor a modelled Query method; checks depending on it are skipped."]);
+    // since 0.3.10 (B20) an unknown member of a complete query is CAL0121
+    expect(found(a, 'COD50006.txt')).toEqual([`CAL0121: 'Field_5' is neither a column nor a procedure of Query 50000 "Q", nor a Query method.`]);
   });
 
   it('B10: an XMLport table node without VariableName is a record variable named after its table', async () => {

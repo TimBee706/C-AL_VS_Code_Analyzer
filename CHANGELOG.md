@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.3.10 — Preview (13.12.2026)
+
+Testbericht zu 0.3.9 am NAV-2016/2018-Export (9101 Dateien, 250 MB): keine False Positives, 5 neue
+korrekte Errors in XMLports, kein P1-Punkt mehr. Alle Tests nutzen die synthetischen Beispiele aus dem
+Bericht.
+
+**Wichtig für JSON-Konsumenten (seit 0.3.5):** `--format json` enthält Infos nur mit `--show-info`.
+
+**Konfigurationswechsel ohne Neubindung (B16)**
+- Gespeicherte Ergebnisse enthalten die Meldungen vor den Regelaktionen. Ein Wechsel von Preset oder
+  Ruleset (z. B. `legacy-safe` ↔ `gate-strict`) wendet nur die neuen Schweregrade an: Beispiel aus
+  dem Bericht `0 bound` statt `4 bound`. Nur das Ein- oder Ausschalten von Cops prüft neu.
+
+**Language Server (B17)**
+- Ohne Cache prüft der Server zuerst die geöffneten Dateien und veröffentlicht deren Diagnosen, dann
+  den Rest. Die Deklarationen werden danach sofort in den Cache geschrieben. Synthetisch (9000 Dateien,
+  227 MB): erste Diagnose der offenen Datei nach 15 s statt nach dem vollen Lauf (66 s).
+- Neue Einstellung `calWorkbench.languageServer.maxMemoryMB` (Standard 1536): Heap-Grenze des
+  Servers. Der Server braucht live unter 1 GB, ohne Grenze wuchs der Prozess beim Kaltstart auf
+  2,5 GB, weil Node spät aufräumt. Synthetisch kalt: Spitze 3,7 GB → 2,1 GB bei gleicher Laufzeit.
+  0 nimmt den Node-Standard.
+
+**Typprüfung (B7), neue Regeln als Warning**
+- `CAL0119`: unverträgliche Typen in Zuweisungen, Argumenten und Vergleichen (Record gegen Nicht-Record,
+  Records verschiedener Tabellen, Boolean gegen Text/Zahl/Datum, Text gegen Zahl/Datum, ...).
+  Ergebnisse von Systemfunktionen (`COPYSTR`, `FORMAT`, `STRLEN`, `TODAY`, ...) und Record-Methoden
+  (`FINDSET`, `COUNT`, `GETFILTER`, ...) haben jetzt einen Typ. Unsichere Fälle (Char, Option, Variant,
+  Date/DateTime) werden nicht geprüft.
+- `CAL0120`: Methode an Boolean, Integer, Decimal, Date, Time, DateTime (`Flag.FINDSET`).
+- Beispiele `COD50002`/`COD50003`: alle 5 Zeilen gemeldet; ein Positivprojekt mit 25 gültigen
+  Zuweisungen und Vergleichen bleibt ohne Meldung.
+
+**Weitere Befunde**
+- B2: Abhängigkeiten auf Feldebene. Ändert sich in einer Tabelle nur ein Feld oder eine Prozedur,
+  bleiben Ergebnisse von Dateien gültig, die diesen Namen nie nachgeschlagen haben (gespeichert als
+  kompakter Namensfilter je Datei). Ein Differenztest benennt jedes Tabellenfeld der Fixtures einzeln
+  um und vergleicht mit `--no-cache`. Änderungen an Tabellenname, Eigenschaften oder Schlüsseln prüfen
+  weiter alle Nutzer neu.
+- B20: `CAL0121` (Warning): unbekannte Spalte, Prozedur oder Methode einer Query aus dem Export
+  (vorher Info `CAL9001`). Der Namensabgleich unbenannter Spalten ist in `docs/rules/core.md` beschrieben.
+- B11: Globale Prozeduren eines Reports nutzen die `SourceTable` der Request Page als impliziten
+  Record (Rest von 23 Vorkommen auf dem Export).
+- B19: Der Cache ist an Pfade relativ zum Projekt gebunden; ein kopiertes oder in CI
+  wiederhergestelltes Projekt behält ihn.
+- B3: Bei zu wenig Heap meldet `check`/`build`/`watch`/`baseline` „out of memory“ mit Exit `5`
+  statt Exit `134` ohne Meldung (die Analyse läuft dazu in einem Kindprozess). `calcheck doctor`
+  nennt Heap-Grenze und geschätzten Bedarf.
+- B12: Die Coverage-Gruppe „properties and sections kept structurally“ ist nach Abschnitt bzw.
+  Eigenschaft und Objektart aufgeteilt (`property SOURCEEXPR not analysed (Page)`,
+  `embedded RDLDATA payload (Report)`, ...).
+- B5: Eine bestandene Textausgabe mit CAL0115/CAL0116-Warnings endet mit einem Hinweis auf
+  `gate-strict`. README: Abschnitt „Als Gate“, Exitcodes, Mindest-Heap, CI-Cache.
+- Doku: Stempel ab dem ersten Lauf, Kosten einer geänderten Change-Time, `[TryFunction]`-Hinweis bei
+  CAL0114.
+
+**Nicht geändert**
+- Kaltlauf-Zeit (B13, B18): in 0.3.9 nicht schneller als 0.3.8 (der Bericht misst +11 %; die Aussage
+  „Laufzeit gleich geblieben“ im Changelog zu 0.3.9 galt nur synthetisch). Paralleles Binden ist der
+  nächste Schritt.
+- B8 (`Proc := Wert` bei VAR-Parameter) bleibt Info, bis das C/SIDE-Verhalten geklärt ist.
+- Modell-Version `baseline-0.13`: der erste Lauf nach dem Update bindet alles neu.
+
 ## 0.3.9 — Preview (10.12.2026)
 
 Testbericht zu 0.3.8 am NAV-2016/2018-Export (9101 Dateien, 250 MB): keine False Positives, aber der

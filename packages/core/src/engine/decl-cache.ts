@@ -27,6 +27,47 @@ export interface FileResult {
   depHash?: string;
   /** Coverage breakdown of the file (0.3.9). */
   detail?: Record<string, number>;
+  /** Bloom filter of the member names (fields, procedures) the binding looked up in other objects (0.3.10, B2). */
+  names?: string;
+}
+
+/** How a file's declaration changed against the cached version, by member name (0.3.10, B2). */
+export interface MemberChange {
+  /** Declaration hash of the cached (previous) version. */
+  oldHash: string;
+  /** Something besides fields and procedures changed (name, ID, properties, keys, elements, ...). */
+  header: boolean;
+  /** Upper-case names of fields and procedures that were added, removed or changed. */
+  names: Set<string>;
+}
+
+const BLOOM_BYTES = 256;
+function bloomBits(name: string): [number, number] {
+  // two FNV-1a variants
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ name.length;
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(b ^ c, 0x5bd1e995) ^ (b >>> 13);
+  }
+  const n = BLOOM_BYTES * 8;
+  return [(a >>> 0) % n, (b >>> 0) % n];
+}
+
+/** Compact set of upper-case member names (false positives possible, no false negatives). */
+export function nameBloom(names: Iterable<string>): string {
+  const bytes = new Uint8Array(BLOOM_BYTES);
+  for (const name of names) for (const bit of bloomBits(name)) bytes[bit >> 3] |= 1 << (bit & 7);
+  return Buffer.from(bytes).toString('base64');
+}
+
+export function bloomMayContain(bloom: string, name: string): boolean {
+  if (name === '*') return true;
+  const bytes = Buffer.from(bloom, 'base64');
+  if (bytes.length !== BLOOM_BYTES) return true;
+  if (bloomBits('*').every((bit) => bytes[bit >> 3] & (1 << (bit & 7)))) return true;
+  return bloomBits(name).every((bit) => bytes[bit >> 3] & (1 << (bit & 7)));
 }
 
 interface CacheFile {
@@ -46,7 +87,7 @@ interface StoredEntry {
   decl: string;
   /** Size, modification and change time (ms) of the file when it was last read: equal values skip reading and hashing. */
   stamp?: [number, number, number];
-  result?: { sig: string; diagnostics: unknown[]; cov: [number, number, number, number]; deps?: string[]; depHash?: string; detail?: Record<string, number> };
+  result?: { sig: string; diagnostics: unknown[]; cov: [number, number, number, number]; deps?: string[]; depHash?: string; detail?: Record<string, number>; names?: string };
 }
 
 function stripLocations(v: unknown): unknown {
@@ -101,14 +142,15 @@ function store(e: Entry, uri: string): StoredEntry {
   return { sha256: e.sha256, uri, objects: compact(e.objects) as unknown[], extractionGap: e.extractionGap, parseErrors: e.parseErrors, decl: declarationHash(e.objects, e.extractionGap) };
 }
 
-function restore(e: StoredEntry): Entry {
+/** Locations get the file's current URI: a cache copied with its project to another path stays valid (0.3.10, B19). */
+function restore(e: StoredEntry, uri: string): Entry {
   const r = e.result;
   return {
     sha256: e.sha256,
-    objects: expand(e.objects, e.uri, true) as ObjectSymbol[],
+    objects: expand(e.objects, uri, true) as ObjectSymbol[],
     extractionGap: e.extractionGap,
     parseErrors: e.parseErrors,
-    result: r ? { sig: r.sig, diagnostics: expand(r.diagnostics, e.uri, true) as CalDiagnostic[], cov: r.cov, deps: r.deps, depHash: r.depHash, detail: r.detail } : undefined,
+    result: r ? { sig: r.sig, diagnostics: expand(r.diagnostics, uri, true) as CalDiagnostic[], cov: r.cov, deps: r.deps, depHash: r.depHash, detail: r.detail, names: r.names } : undefined,
   };
 }
 
@@ -147,21 +189,31 @@ export class DeclarationCache {
     return cache;
   }
 
+  /** Number of files with stored declarations (0 = cold start). */
+  get size(): number {
+    return this.entries.size;
+  }
+
   get(relativePath: string, sha256: string, uri: string): Entry | undefined {
     const e = this.entries.get(relativePath);
-    if (!e || e.sha256 !== sha256 || e.uri !== uri) {
+    if (!e || e.sha256 !== sha256) {
       this.misses++;
       return undefined;
     }
     this.used.add(relativePath);
     this.hits++;
-    return restore(e);
+    if (e.uri !== uri) {
+      e.uri = uri;
+      this.dirty = true;
+    }
+    return restore(e, uri);
   }
 
   /** Content hash of a file whose size and modification time equal the cached stamp; undefined otherwise. */
   hashByStamp(relativePath: string, size: number, mtimeMs: number, ctimeMs: number, uri: string): string | undefined {
+    void uri; // the key is the path relative to the project (B19)
     const e = this.entries.get(relativePath);
-    if (!e?.stamp || e.uri !== uri || e.stamp[0] !== size || e.stamp[1] !== mtimeMs || e.stamp[2] !== ctimeMs) return undefined;
+    if (!e?.stamp || e.stamp[0] !== size || e.stamp[1] !== mtimeMs || e.stamp[2] !== ctimeMs) return undefined;
     return e.sha256;
   }
 
@@ -176,9 +228,45 @@ export class DeclarationCache {
   set(relativePath: string, entry: Entry, uri = entry.objects[0]?.uri ?? ''): void {
     this.used.add(relativePath);
     const old = this.entries.get(relativePath);
-    if (old && old.sha256 === entry.sha256 && old.uri === uri) return;
+    if (old && old.sha256 === entry.sha256) {
+      if (old.uri !== uri) {
+        old.uri = uri;
+        this.dirty = true;
+      }
+      return;
+    }
     this.entries.set(relativePath, store(entry, uri));
     this.dirty = true;
+  }
+
+  /**
+   * Compares new declarations of a file with the cached ones before they are replaced: which
+   * fields and procedures changed, and whether anything else did (B2: a renamed field only
+   * invalidates files that looked that name up).
+   */
+  memberChanges(relativePath: string, objects: ObjectSymbol[], extractionGap: boolean): MemberChange | undefined {
+    const e = this.entries.get(relativePath);
+    if (!e || e.objects.length !== 1 || objects.length !== 1) return undefined;
+    const before = stripLocations(e.objects[0]) as Record<string, unknown>;
+    const after = stripLocations(compact(objects[0])) as Record<string, unknown>;
+    const rest = (o: Record<string, unknown>) => JSON.stringify({ ...o, fields: undefined, procedures: undefined });
+    const header = e.extractionGap !== extractionGap || rest(before) !== rest(after);
+    const byName = (o: Record<string, unknown>) => {
+      const m = new Map<string, string>();
+      for (const k of ['fields', 'procedures']) {
+        for (const x of (o[k] as { name?: string }[] | undefined) ?? []) {
+          const n = String(x.name ?? '').toUpperCase();
+          m.set(n, (m.get(n) ?? '') + JSON.stringify(x));
+        }
+      }
+      return m;
+    };
+    const a = byName(before);
+    const b = byName(after);
+    const names = new Set<string>();
+    for (const [n, v] of a) if (b.get(n) !== v) names.add(n);
+    for (const n of b.keys()) if (!a.has(n)) names.add(n);
+    return { oldHash: e.decl, header, names };
   }
 
   /** Declaration hash of a cached entry (after get/set in this run). */
@@ -190,7 +278,7 @@ export class DeclarationCache {
   setResult(relativePath: string, result: FileResult): void {
     const e = this.entries.get(relativePath);
     if (!e) return;
-    e.result = { sig: result.sig, diagnostics: compact(result.diagnostics) as unknown[], cov: result.cov, deps: result.deps, depHash: result.depHash, detail: result.detail };
+    e.result = { sig: result.sig, diagnostics: compact(result.diagnostics) as unknown[], cov: result.cov, deps: result.deps, depHash: result.depHash, detail: result.detail, names: result.names };
     this.dirty = true;
   }
 
