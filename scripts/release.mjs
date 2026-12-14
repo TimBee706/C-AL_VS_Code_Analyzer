@@ -143,6 +143,17 @@ const cliFile = path.join(out, `calcheck-${version}.cjs`);
 writeFileSync(cliFile, readFileSync(outputs.cli));
 chmodSync(cliFile, 0o755);
 writeFileSync(path.join(out, NOTICES), n.text);
+// release notes next to the artifacts, in the npm package and in the VSIX (0.3.6: testers had no changelog)
+const CHANGELOG = path.join(REPO, 'CHANGELOG.md');
+writeFileSync(path.join(out, 'CHANGELOG.md'), readFileSync(CHANGELOG));
+// user documentation in the npm package and the VSIX, readable offline (0.3.11, B24)
+const DOCS = ['cli.md', 'agents.md', 'rules/core.md', 'rules/cops.md'];
+const copyDocs = (dir) => {
+  for (const d of DOCS) {
+    mkdirSync(path.dirname(path.join(dir, 'docs', d)), { recursive: true });
+    writeFileSync(path.join(dir, 'docs', d), readFileSync(path.join(REPO, 'docs', d)));
+  }
+};
 
 // 1b. the same CLI as an npm package tarball: `npm install -g calcheck-<version>.tgz` puts
 // `calcheck` on the PATH for agents outside VS Code (GitHub Copilot CLI, Claude Code, CI).
@@ -154,6 +165,8 @@ writeFileSync(path.join(out, NOTICES), n.text);
   if (existsSync(path.join(REPO, 'LICENSE'))) writeFileSync(path.join(dir, 'LICENSE'), readFileSync(path.join(REPO, 'LICENSE')));
   writeFileSync(path.join(dir, NOTICES), n.text);
   writeFileSync(path.join(dir, 'README.md'), readFileSync(path.join(REPO, 'docs', 'cli.md'), 'utf8'));
+  writeFileSync(path.join(dir, 'CHANGELOG.md'), readFileSync(CHANGELOG));
+  copyDocs(dir);
   const root = pkg('.');
   writeFileSync(
     path.join(dir, 'package.json'),
@@ -164,7 +177,7 @@ writeFileSync(path.join(out, NOTICES), n.text);
         description: 'calcheck — static analysis for C/AL text exports (Navision 4.0 to NAV 2018). Part of C/AL Workbench.',
         license: root.license,
         bin: { calcheck: 'calcheck.cjs' },
-        files: ['calcheck.cjs', 'LICENSE', NOTICES, 'README.md'],
+        files: ['calcheck.cjs', 'LICENSE', NOTICES, 'README.md', 'CHANGELOG.md', 'docs'],
         engines: { node: '>=22.12.0' },
         repository: root.repository,
         homepage: root.homepage,
@@ -186,7 +199,14 @@ writeFileSync(path.join(out, NOTICES), n.text);
 const license = existsSync(path.join(REPO, 'LICENSE'));
 if (license && (!existsSync(path.join(VSCODE, 'LICENSE')) || readFileSync(path.join(VSCODE, 'LICENSE'), 'utf8') !== readFileSync(path.join(REPO, 'LICENSE'), 'utf8'))) fail(['packages/vscode/LICENSE must be a copy of LICENSE']);
 const vsixFile = path.join(out, `cal-workbench-${version}.vsix`);
+const vsixChangelog = path.join(VSCODE, 'CHANGELOG.md');
+writeFileSync(vsixChangelog, readFileSync(CHANGELOG));
+const vsixDocs = path.join(VSCODE, 'docs');
+rmSync(vsixDocs, { recursive: true, force: true });
+copyDocs(VSCODE);
 const vsce = spawnSync(process.execPath, [path.join(path.dirname(createRequire(path.join(VSCODE, 'package.json')).resolve('@vscode/vsce/package.json')), 'vsce'), 'package', '--no-dependencies', ...(license ? [] : ['--skip-license']), '--out', vsixFile], { cwd: VSCODE, encoding: 'utf8' });
+rmSync(vsixChangelog, { force: true });
+rmSync(vsixDocs, { recursive: true, force: true });
 if (vsce.status !== 0) fail([`vsce failed: ${vsce.stderr || vsce.stdout}`]);
 rmSync(tmp, { recursive: true, force: true });
 

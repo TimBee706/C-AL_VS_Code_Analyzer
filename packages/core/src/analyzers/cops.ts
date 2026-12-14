@@ -1,6 +1,6 @@
 import type { CodeSection, CompoundStmt, Expression, IfStmt, Span, Statement, TriggerBody, VariableDecl } from '../cal-parser/ast';
 import type { ObjectNode } from '../export-parser/model';
-import { GLOBAL_FUNCTIONS } from '../platform-model/builtins';
+import { GLOBAL_FUNCTIONS, RECORD_METHODS } from '../platform-model/builtins';
 
 /** A finding of an optional cop, before the effective rule action is applied. */
 export interface CopFinding {
@@ -47,6 +47,14 @@ function collect(node: ObjectNode): { globals: VariableDecl[]; units: CodeUnit[]
   return { globals, units, procedureNames };
 }
 
+/**
+ * Modification markers such as `"+++ ISV +++"` or `"--- XYZ ---"`: variables declared only to mark
+ * a customisation in the variable list, never used on purpose (0.3.5).
+ */
+export function isMarker(name: string): boolean {
+  return /^\s*([^\p{L}\p{N}\s])\1\1.*\1\1\1\s*$/u.test(name);
+}
+
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Number of mentions of `name` (bare word or quoted, case-insensitive) in `text`. */
@@ -88,7 +96,8 @@ function sideEffectFree(e: Expression, procedureNames: Set<string>): boolean {
     }
     if (node.kind === 'ident' && typeof node.name === 'string') {
       const n = node.name.toUpperCase();
-      if (procedureNames.has(n) || GLOBAL_FUNCTIONS.has(n)) {
+      // unqualified record methods (IF FINDFIRST THEN;, IF INSERT THEN;) read or change the record (0.3.5)
+      if (procedureNames.has(n) || GLOBAL_FUNCTIONS.has(n) || RECORD_METHODS.has(n)) {
         ok = false;
         return 'stop';
       }
@@ -123,6 +132,7 @@ export function runCops(text: string, node: ObjectNode, enabled: ReadonlySet<str
     for (const u of units) {
       const bodyText = u.body ? slice(u.body) : '';
       for (const v of u.variables) {
+        if (isMarker(v.name.name)) continue;
         if (mentions(bodyText, v.name.name) === 0) {
           out.push({ id: 'CC0001', message: `Local variable '${v.name.name}' is never used.`, start: v.name.start, end: v.name.end });
         }
@@ -133,6 +143,7 @@ export function runCops(text: string, node: ObjectNode, enabled: ReadonlySet<str
   if (enabled.has('QC0001')) {
     const objectText = slice(node);
     for (const v of globals) {
+      if (isMarker(v.name.name)) continue;
       // the declaration itself is one mention
       if (mentions(objectText, v.name.name) <= 1) {
         out.push({ id: 'QC0001', message: `Global variable '${v.name.name}' is not used anywhere in this object.`, start: v.name.start, end: v.name.end });

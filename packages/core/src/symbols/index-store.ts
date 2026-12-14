@@ -12,6 +12,11 @@ export class ProjectIndex {
   external = new ExternalObjects();
   /** Additional system function names from calconfig.json (platform.functions), upper-cased. */
   extraFunctions: ReadonlySet<string> = new Set();
+  /**
+   * When set, every lookup is recorded here (0.3.9): the objects a file's binding depended on.
+   * Keys are object keys (`Table:18`) and name keys (`N:Table:CUSTOMER`).
+   */
+  tracker?: Set<string>;
 
   add(o: ObjectSymbol): void {
     const dup = this.duplicates.get(o.key);
@@ -33,18 +38,43 @@ export class ProjectIndex {
   }
 
   get(type: ObjectType, id: number): ObjectSymbol | undefined {
+    this.tracker?.add(objectKey(type, id));
     return this.byKey.get(objectKey(type, id));
   }
 
   /** Name lookup; ambiguous names resolve to nothing rather than a random target (UX-007). */
   getByName(type: ObjectType, name: string): ObjectSymbol | undefined {
+    this.tracker?.add(`N:${type}:${name.toUpperCase()}`);
     const list = this.byName.get(`${type}:${name.toUpperCase()}`)?.filter((o) => this.byKey.get(o.key) === o);
     return list && list.length === 1 ? list[0] : undefined;
   }
 
   /** All indexed objects of a type with this name (more than one: ambiguous). */
   namesakes(type: ObjectType, name: string): ObjectSymbol[] {
+    this.tracker?.add(`N:${type}:${name.toUpperCase()}`);
     return this.byName.get(`${type}:${name.toUpperCase()}`)?.filter((o) => this.byKey.get(o.key) === o) ?? [];
+  }
+
+  /** Duplicate declarations of an identity (recorded like a lookup). */
+  duplicatesOf(type: ObjectType, id: number): ObjectSymbol[] | undefined {
+    const key = objectKey(type, id);
+    this.tracker?.add(key);
+    return this.duplicates.get(key);
+  }
+
+  /**
+   * State of a dependency key for result reuse: declaration hashes of the objects it resolves to
+   * (`hashOf` gives the hash of one object), 'dup' for duplicated identities, '-' for none.
+   */
+  dependencyState(dep: string, hashOf: (o: ObjectSymbol) => string): string {
+    if (dep.startsWith('N:')) {
+      const i = dep.indexOf(':', 2);
+      const list = this.byName.get(`${dep.slice(2, i)}:${dep.slice(i + 1)}`) ?? [];
+      return list.map((o) => (this.byKey.get(o.key) === o ? hashOf(o) : 'dup')).join(',') || '-';
+    }
+    if (this.duplicates.has(dep)) return 'dup';
+    const o = this.byKey.get(dep);
+    return o ? hashOf(o) : '-';
   }
 
   all(): ObjectSymbol[] {

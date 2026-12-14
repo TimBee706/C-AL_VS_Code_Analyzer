@@ -31,6 +31,7 @@ class ExportScanner {
   readonly diagnostics: ParseDiagnostic[] = [];
   structuralOnly = 0;
   payload = 0;
+  private payloadDetail: Record<string, number> = {};
   /** Row nesting depth: FIELDS/KEYS are table definitions only at object level (depth 0). */
   private rowDepth = 0;
   /** Name of the section whose rows are being parsed. */
@@ -120,10 +121,13 @@ class ExportScanner {
     }
     let structuralOnly = 0;
     let unanalysed = 0;
+    const structuralDetail: Record<string, number> = {};
+    for (const [k, v] of Object.entries(this.payloadDetail)) structuralDetail[k] = v;
     for (const obj of objects) {
       const r = interpretObject(obj);
       structuralOnly += r.structuralOnlySections;
       unanalysed += r.unanalysedProperties;
+      for (const [k, v] of Object.entries(r.detail)) structuralDetail[k] = (structuralDetail[k] ?? 0) + v;
     }
     const seen = new Set<string>();
     const diagnostics = this.diagnostics.filter((d) => {
@@ -132,7 +136,7 @@ class ExportScanner {
       seen.add(k);
       return true;
     });
-    return { objects, diagnostics, structuralOnlySections: structuralOnly, payloadSections: this.payload, unanalysedProperties: unanalysed };
+    return { objects, diagnostics, structuralOnlySections: structuralOnly, payloadSections: this.payload, unanalysedProperties: unanalysed, structuralDetail };
   }
 
   /** Type of the object being parsed. */
@@ -142,7 +146,10 @@ class ExportScanner {
     const start = this.i;
     const lineEnd = this.lineEnd(start);
     const line = this.text.slice(start, lineEnd);
-    const m = /^OBJECT[ \t]+(\S+)[ \t]+(\d+)[ \t]+(.*?)[ \t]*$/.exec(line);
+    // C/SIDE writes the header in square brackets when the name ends in blanks or holds special
+    // characters: `OBJECT [XMLport 50000 Export Items ]` (0.3.5); a `]` in the name is doubled.
+    const bracketed = /^OBJECT[ \t]+\[(\S+)[ \t]+(\d+)[ \t]+((?:[^\]]|\]\])*)\][ \t]*$/.exec(line);
+    const m = bracketed ?? /^OBJECT[ \t]+(\S+)[ \t]+(\d+)[ \t]+(.*?)[ \t]*$/.exec(line);
     if (!m) {
       this.error('Malformed object header; expected OBJECT <Type> <Id> <Name>.', start, lineEnd);
       return undefined;
@@ -163,7 +170,7 @@ class ExportScanner {
       typeSpan: { start: typeStart, end: typeStart + m[1].length },
       id: Number(m[2]),
       idSpan: { start: idStart, end: idStart + m[2].length },
-      name: m[3],
+      name: bracketed ? m[3].replace(/\]\]/g, ']') : m[3],
       nameSpan: { start: nameStart, end: nameStart + m[3].length },
       sections: [],
       elements: [],
@@ -245,6 +252,8 @@ class ExportScanner {
       this.i = at + marker.length;
       this.expect('}');
       this.payload++;
+      const pk = `embedded ${name} payload (${this.objectType || 'object'})`;
+      this.payloadDetail[pk] = (this.payloadDetail[pk] ?? 0) + 1;
       return { ...base, kind: 'payload', end: this.i, semanticSupport: 'payload' };
     }
     if (name === 'OBJECT-PROPERTIES' || name === 'PROPERTIES') {
@@ -389,6 +398,22 @@ class ExportScanner {
       }
       // positional column up to ';' or '}' (brackets protect GUIDs such as [{8E...}])
       const s = this.i;
+      // A column in square brackets is quoted text up to the closing ']'; C/SIDE doubles a ']' inside
+      // it: `[p_tag[alpha]]{0}]` is the field name `p_tag[alpha]{0}` (0.3.5).
+      if (this.text[this.i] === '[') {
+        let j = this.i + 1;
+        while (j < this.text.length && this.text[j] !== '\r' && this.text[j] !== '\n') {
+          if (this.text[j] === ']') {
+            if (this.text[j + 1] === ']') {
+              j += 2;
+              continue;
+            }
+            break;
+          }
+          j++;
+        }
+        if (this.text[j] === ']') this.i = j + 1;
+      }
       let bracket = 0;
       while (!this.eof) {
         const ch = this.text[this.i];
@@ -515,7 +540,7 @@ class ExportScanner {
       idSpan: spans[0],
       enabled: row.columns[1],
       // `[DELETEALL;]`: names with special characters are quoted in square brackets
-      name: /^\[.*\]$/s.test(row.columns[2]) ? row.columns[2].slice(1, -1) : row.columns[2],
+      name: /^\[.*\]$/s.test(row.columns[2]) ? row.columns[2].slice(1, -1).replace(/\]\]/g, ']') : row.columns[2],
       nameSpan: /^\[.*\]$/s.test(row.columns[2]) ? { start: spans[2].start + 1, end: spans[2].end - 1 } : spans[2],
       dataType,
       dataTypeSpan: spans[3],
@@ -534,14 +559,15 @@ class ExportScanner {
 
   private toKey(row: RowNode): KeyNode | undefined {
     const spans = (row as RowNode & { columnSpans: Span[] }).columnSpans;
-    if (row.columns.length < 2) {
+    // `{ No ; }`: a disabled key without fields (C/SIDE writes it so, 0.3.5) is kept without fields
+    if (row.columns.length < 1 || (row.columns.length < 2 && row.properties.length > 0)) {
       this.error('Key row must have the form { Enabled ; Fields ; Properties }.', row.start, row.start + 1);
       return undefined;
     }
     return {
       enabled: row.columns[0],
-      fields: row.columns[1].split(',').map((f) => f.trim()).filter(Boolean),
-      fieldsSpan: spans[1],
+      fields: (row.columns[1] ?? '').split(',').map((f) => f.trim()).filter(Boolean),
+      fieldsSpan: spans[1] ?? { start: row.start, end: row.start },
       properties: row.properties,
       start: row.start,
       end: row.end,

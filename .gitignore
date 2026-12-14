@@ -7,3 +7,6 @@ dist/
 coverage/
 .vscode-test/
 artifacts/
+# copied in by scripts/release.mjs while packaging
+packages/vscode/docs/
+packages/vscode/CHANGELOG.md

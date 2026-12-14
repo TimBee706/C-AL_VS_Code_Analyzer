@@ -41,7 +41,7 @@ export function formatTextDiagnostic(d: CalDiagnostic): string {
 }
 
 /** Exit codes (CLI-005). */
-export const EXIT = { ok: 0, gate: 1, toolError: 2, policy: 3, cancelled: 4 } as const;
+export const EXIT = { ok: 0, gate: 1, toolError: 2, policy: 3, cancelled: 4, outOfMemory: 5 } as const;
 
 export interface GateOptions {
   warningsAsErrors?: boolean;

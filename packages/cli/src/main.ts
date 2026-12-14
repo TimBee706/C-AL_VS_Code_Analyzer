@@ -1,8 +1,13 @@
 #!/usr/bin/env node
-import { accessSync, constants as fsConstants, existsSync, readFileSync, watch as fsWatch, writeFileSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync, watch as fsWatch, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
+import { spawn } from 'node:child_process';
+import { getHeapStatistics } from 'node:v8';
 import picomatch from 'picomatch';
 import {
+  type AnalysisStats,
+  type Preset,
+  PRESETS,
   AnalysisCancelledError,
   analyzeProject,
   BuildResult,
@@ -45,6 +50,10 @@ interface Options {
   status: boolean;
   showInfo: boolean;
   rest: string[];
+  /** Text output: list what the coverage counters consist of (0.3.9). */
+  coverageDetail?: boolean;
+  /** `init --preset <preset>` (0.3.9: gate-strict for agent gates) */
+  preset?: Preset;
   /** `init --target <profile>` */
   target?: string;
   dryRun: boolean;
@@ -75,7 +84,7 @@ const HELP = `calcheck ${TOOL_VERSION} — static analysis for C/AL text exports
 Usage: calcheck <command> [options]
 
 Commands:
-  init               Create calconfig.json (--target <profile>, --encoding, --dry-run). Never overwrites.
+  init               Create calconfig.json (--target <profile>, --encoding, --preset, --dry-run). Never overwrites.
   doctor             Check environment, configuration, sources, encoding and package state.
   check              Analyse the project and report diagnostics. Writes nothing except the cache.
   build              check + symbol packages (.calpackages/) + build report (.calbuild/report.json).
@@ -90,6 +99,8 @@ Commands:
 Options:
   --project <dir>          Project root containing calconfig.json (default: current directory).
   --format text|json       Output format. JSON goes to stdout only; progress/logs go to stderr.
+                           JSON lists info diagnostics (CAL9001, CC0001, ...) only with --show-info;
+                           summary and exit code always count them.
   --files <file>...        check: only check these files; the rest of the project is still used
                            to resolve references (declarations come from the cache when unchanged).
   --severity <level>       Only print diagnostics of at least this severity: error, warning, info.
@@ -99,12 +110,15 @@ Options:
   --no-cache               Do not read or write the declaration cache (.calbuild/cache/).
   --require-config         Exit 2 if the project has no calconfig.json (instead of exploration mode).
   --timings                Print the wall time per phase (cache load, parse, index, bind, cache save) to stderr.
+  --coverage-detail        Text output: list what the coverage counters consist of (JSON: coverage.breakdown).
   --warnings-as-errors     Fail the gate on warnings (rule severities stay unchanged).
   --strict-coverage        Fail the gate when coverage is partial.
-  --show-info              Also print info-level diagnostics in text output (same as --severity info).
+  --show-info              Also print info-level diagnostics (same as --severity info), text and JSON.
   --status                 With 'symbols': report package status without writing.
   --target <profile>       With 'init': NAV version of the exports (${PROFILES.map((p) => p.id).join(', ')}).
   --encoding <code page>   With 'init': code page of the exports (${SUPPORTED_ENCODINGS.join(', ')}; default cp850).
+  --preset <preset>        With 'init': analysis.preset (${PRESETS.join(', ')}; default legacy-safe).
+                           gate-strict: undeclared names (CAL0115, CAL0116) are errors, for agent and CI gates.
   --output <file>          With 'baseline': file to write (default: analysis.baseline or ${DEFAULT_BASELINE_FILE}).
   --dry-run                With 'init': print the proposed calconfig.json without writing it.
   --timeout <seconds>      Abort check/symbols/build/rebuild after this time (exit 4);
@@ -113,16 +127,20 @@ Options:
   --help, -h               Show this help.
 
 Text output: one line per finding, "<file>(<line>,<column>): <severity> <rule>: <message>",
-             then a summary. Filters (--severity, --filter, --rule) only change what is printed;
-             the exit code always reflects the whole checked scope.
+             then a summary. Filters (--severity, --filter, --rule) only change what is printed
+             (text and JSON); the exit code and the summary always reflect the whole checked scope.
+             CAL9001 is shown once per file and name, with the number of occurrences.
+Positions:   text output counts lines and columns from 1; JSON uses LSP ranges counted from 0.
 Exit codes:  0 passed · 1 errors found (gate failed) · 2 configuration/I/O/tool error ·
-             3 blocked policy action · 4 cancelled/timeout.
+             3 blocked policy action · 4 cancelled/timeout · 5 out of memory (heap limit).
 
 calcheck is a static analyser, not the C/SIDE compiler. A passed check does not guarantee that
 the objects compile or import; report wrong findings at
 https://github.com/TimBee706/C-AL_VS_Code_Analyzer/issues`;
 
-function parseArgs(argv: string[]): Options | { error: string } | 'help' | 'version' {
+function parseArgs(rawArgv: string[]): Options | { error: string } | 'help' | 'version' {
+  // `--severity=error` is the same as `--severity error` (0.3.5)
+  const argv = rawArgv.flatMap((a) => (/^--[a-z-]+=/.test(a) ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)] : [a]));
   const o: Options = { project: process.cwd(), format: 'text', status: false, showInfo: false, rest: [], dryRun: false, noBaseline: false, noCache: false, requireConfig: false, timings: false };
   /** Values of a multi-value option: up to the next argument that starts with '--'. */
   const many = (i: number): [string[], number] => {
@@ -203,9 +221,18 @@ function parseArgs(argv: string[]): Options | { error: string } | 'help' | 'vers
       case '--status':
         o.status = true;
         break;
+      case '--coverage-detail':
+        o.coverageDetail = true;
+        break;
       case '--show-info':
         o.showInfo = true;
         break;
+      case '--preset': {
+        const v = argv[++i];
+        if (!v || !(PRESETS as readonly string[]).includes(v)) return { error: `--preset must be one of ${PRESETS.join(', ')}.` };
+        o.preset = v as Preset;
+        break;
+      }
       case '--target': {
         const v = argv[++i];
         if (!v) return { error: '--target requires a profile id, e.g. NAV2018.' };
@@ -242,20 +269,67 @@ function outputFilter(o: Options): (d: BuildResult['diagnostics'][number]) => bo
   return (d) => d.severity !== 'hidden' && RANK[d.severity] >= min && (!glob || glob(d.file)) && (!rules || rules.has(d.id.toUpperCase()));
 }
 
-/** JSON result with the output filters applied to `diagnostics`; `summary` still covers everything. */
+/**
+ * JSON result with the output filters applied to `diagnostics`; `summary` still covers everything.
+ * Like the text output, infos are only included with --show-info or --severity info (0.3.5).
+ */
 function filteredJson(result: BuildResult, o: Options): BuildResult & { shown?: number } {
-  if (!o.severity && !o.filter?.length && !o.rules?.length) return result;
-  const keep = outputFilter({ ...o, severity: o.severity ?? 'info' });
-  const diagnostics = result.diagnostics.filter(keep);
+  const keep = outputFilter(o);
+  const diagnostics = aggregateCoverage(result.diagnostics.filter(keep)).map(canonicalDiagnostic);
   return { ...result, diagnostics, shown: diagnostics.length };
+}
+
+const DIAGNOSTIC_KEYS = ['id', 'category', 'severity', 'message', 'uri', 'file', 'range', 'confidence', 'helpUri', 'relatedInformation'];
+
+/**
+ * Same key order for every diagnostic, whether it was analysed now or read from the cache: the JSON
+ * of two runs over the same files is byte-identical apart from timestamps (0.3.6).
+ */
+function canonicalDiagnostic<T extends object>(d: T): T {
+  const src = d as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const keys = [...DIAGNOSTIC_KEYS.filter((k) => k in src), ...Object.keys(src).filter((k) => !DIAGNOSTIC_KEYS.includes(k)).sort()];
+  for (const k of keys) if (src[k] !== undefined) out[k] = k === 'range' ? canonicalRange(src[k]) : src[k];
+  return out as T;
+}
+
+function canonicalRange(r: unknown): unknown {
+  const x = r as { start: { line: number; character: number }; end: { line: number; character: number } };
+  return { start: { line: x.start.line, character: x.start.character }, end: { line: x.end.line, character: x.end.character } };
+}
+
+/**
+ * CAL9001 (name not resolved by the model) once per file and name: the first occurrence carries the
+ * number of occurrences (0.3.5; 14561 infos on a real NAV 2016 export). The gate is not affected.
+ */
+function aggregateCoverage<T extends BuildResult['diagnostics'][number]>(list: T[]): T[] {
+  const firstOf = new Map<string, { d: T; n: number }>();
+  const out: T[] = [];
+  for (const d of list) {
+    const name = d.id === 'CAL9001' ? /^'([^']*)'/.exec(d.message)?.[1] : undefined;
+    if (name === undefined) {
+      out.push(d);
+      continue;
+    }
+    const k = `${d.file}|${name.toUpperCase()}`;
+    const seen = firstOf.get(k);
+    if (seen) {
+      seen.n++;
+      continue;
+    }
+    const entry = { d: { ...d }, n: 1 };
+    firstOf.set(k, entry);
+    out.push(entry.d);
+  }
+  for (const { d, n } of firstOf.values()) if (n > 1) d.message += ` (${n} occurrences in this file; the first is shown)`;
+  return out;
 }
 
 function printText(result: BuildResult, o: Options): void {
   const out: string[] = [];
   const keep = outputFilter(o);
   let shown = 0;
-  for (const d of result.diagnostics) {
-    if (!keep(d)) continue;
+  for (const d of aggregateCoverage(result.diagnostics.filter(keep))) {
     shown++;
     out.push(formatTextDiagnostic(d));
   }
@@ -268,12 +342,16 @@ function printText(result: BuildResult, o: Options): void {
       (c.suppressedByBaseline ? ` · ${c.suppressedByBaseline} known finding(s) suppressed by baseline` : ''),
   );
   if (result.gateReasons?.length) out.push(`Gate failed: ${result.gateReasons.join('; ')}.`);
+  // B5 of the 0.3.9 run: point a passing gate with undeclared names to the strict preset
+  const undeclared = result.diagnostics.filter((d) => (d.id === 'CAL0115' || d.id === 'CAL0116') && d.severity === 'warning').length;
+  if (undeclared) out.push(`Note: ${undeclared} undeclared name(s) (CAL0115/CAL0116) are warnings; with "preset": "gate-strict" in calconfig.json (analysis) they fail the gate.`);
   out.push(
     `Profile: ${result.targetProfile}${c.profileConfirmed ? '' : ' (not confirmed: exploration mode)'} · Files: ${c.filesDiscovered} discovered, ${c.filesParsed} parsed${c.filesChecked !== c.filesDiscovered ? `, ${c.filesChecked} checked (--files)` : ''} · Objects: ${c.objectsIndexed}`,
   );
   out.push(
     `Coverage: ${c.status} · extraction gaps ${c.extractionGaps} · unsupported constructs ${c.unsupportedConstructs} · missing external metadata ${c.missingExternalMetadata} · unresolved names ${c.unresolvedNames} · unresolved static references ${c.unresolvedStaticReferences}`,
   );
+  if (o.coverageDetail) for (const [k, v] of Object.entries(c.breakdown ?? {})) out.push(`  ${String(v).padStart(7)}  ${k}`);
   out.push(`Packages: ${result.artifacts.packagesStatus}${result.artifacts.packagesDirectory ? ` (${result.artifacts.packagesDirectory})` : ''}`);
   if (result.artifacts.reportPath) out.push(`Report: ${result.artifacts.reportPath}`);
   process.stdout.write(out.join('\n') + '\n');
@@ -320,6 +398,7 @@ function init(o: Options): number {
   }
   const { config, folders } = proposeConfig(o.project, profile.id);
   if (o.encoding) config.sources.encoding = o.encoding as typeof config.sources.encoding;
+  if (o.preset) config.analysis.preset = o.preset;
   const text = JSON.stringify(config, null, 2) + '\n';
   if (!o.dryRun) writeFileSync(configPath, text, { flag: 'wx' });
   if (o.format === 'json') {
@@ -362,6 +441,22 @@ function doctor(o: Options): number {
     if (!discovered.files.length) add('sources', 'error', `No source files match sources.include (${loaded.config.sources.include.join(', ')}).`);
     else add('sources', discovered.truncated ? 'warning' : 'ok', `${discovered.files.length} source file(s)${discovered.truncated ? ' (limit reached; narrow sources.include)' : ''}.`);
     if (discovered.nestedProjects.length) add('sources', 'warning', `Nested projects are excluded: ${discovered.nestedProjects.join(', ')}.`);
+    // heap needed for a run without cache (0.3.10, B3: 250 MB of sources ran with 700 MB, not with 450 MB)
+    let bytes = 0;
+    for (const f of discovered.files) {
+      try {
+        bytes += statSync(f.absolutePath).size;
+      } catch {
+        // unreadable files are reported by check
+      }
+    }
+    const need = Math.max(256, Math.ceil((bytes / 1048576) * 2.5 + 100));
+    const limit = configuredHeapMb();
+    add(
+      'memory',
+      limit >= need ? 'ok' : 'warning',
+      `JavaScript heap limit ${limit} MB; rough estimate for a run without cache on ${Math.round(bytes / 1048576)} MB of sources: ${need} MB (250 MB of sources ran with 700 MB)${limit >= need ? '' : ` (raise it with NODE_OPTIONS=--max-old-space-size=${Math.ceil(need / 256) * 256})`}.`,
+    );
     const sample = discovered.files.slice(0, 200);
     const suspicious = sample.filter((f) => {
       try {
@@ -431,7 +526,7 @@ async function watchProject(o: Options): Promise<number> {
         if (o.format === 'json') emit({ event: 'error', run: n, exitCode: EXIT.toolError, kind: 'configuration', problems });
         else log(`[run ${n}] configuration errors:\n  ${problems.join('\n  ')}`);
       } else {
-        const analysis = await analyzeProject({ root: o.project, loaded, signal: current.signal });
+        const analysis = await analyzeProject({ root: o.project, loaded, signal: current.signal, retainSyntax: 'none' });
         const { result, exitCode } = toBuildResult('check', analysis, { warningsAsErrors: o.warningsAsErrors, strictCoverage: o.strictCoverage }, { packagesStatus: 'not-written' });
         if (o.format === 'json') emit({ event: 'result', run: n, exitCode, result });
         else {
@@ -568,6 +663,7 @@ async function run(argv: string[]): Promise<number> {
   const gate = { warningsAsErrors: o.warningsAsErrors, strictCoverage: o.strictCoverage };
   // --timings: wall time per phase on stderr, to see where a run spends its time.
   const marks: [string, number][] = [['start', performance.now()]];
+  let runStats: AnalysisStats | undefined;
   const mark = (phase: string) => {
     if (o.timings && marks[marks.length - 1][0] !== phase) marks.push([phase, performance.now()]);
   };
@@ -576,6 +672,14 @@ async function run(argv: string[]): Promise<number> {
       marks.push(['end', performance.now()]);
       const parts = marks.slice(0, -1).map(([n, t], i) => `${n} ${Math.round(marks[i + 1][1] - t)} ms`);
       process.stderr.write(`timings: ${parts.join(', ')}; total ${Math.round(marks[marks.length - 1][1] - marks[0][1])} ms\n`);
+      if (runStats) {
+        const s = runStats;
+        process.stderr.write(
+          `work: ${s.filesRead} file(s) read (${(s.bytesRead / 1048576).toFixed(1)} MB), ${s.filesUnchangedByStamp} not read (size and time unchanged), ${s.declarationsFromCache} from the declaration cache, ${s.filesParsed} parsed, ${s.resultsReused} result(s) reused, ${s.filesBound} bound\n`,
+        );
+        const ms = (n: number) => `${Math.round(n)} ms`;
+        process.stderr.write(`parse phase: read ${ms(s.ms.read)}, hash ${ms(s.ms.hash)}, cache lookup ${ms(s.ms.cache)}, decode ${ms(s.ms.decode)}, parse ${ms(s.ms.parse)}\n`);
+      }
     });
   }
   const onProgress = (p: { phase: string; done: number; total: number }) => {
@@ -610,7 +714,7 @@ async function run(argv: string[]): Promise<number> {
     }
 
     if (o.command === 'baseline') {
-      const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: true });
+      const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: true, retainSyntax: 'none' });
       mark('cache-save');
       cache?.save();
       mark('output');
@@ -631,7 +735,8 @@ async function run(argv: string[]): Promise<number> {
     }
 
     if (o.command === 'check') {
-      const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, only, declarationCache: cache, ignoreBaseline: o.noBaseline });
+      const analysis = await analyzeProject({ root: o.project, loaded, signal: controller.signal, onProgress, only, declarationCache: cache, ignoreBaseline: o.noBaseline, retainSyntax: 'none' });
+      runStats = analysis.stats;
       mark('cache-save');
       cache?.save();
       mark('output');
@@ -650,7 +755,7 @@ async function run(argv: string[]): Promise<number> {
       // start from an empty cache in the fresh build directory, so that it is written again (0.3.4)
       if (cache) cache = DeclarationCache.load(o.project, loaded.config.build.directory, loaded.config.sources.encoding);
     }
-    const { analysis, written } = await createSymbolPackages(o.project, { loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: o.noBaseline });
+    const { analysis, written } = await createSymbolPackages(o.project, { loaded, signal: controller.signal, onProgress, declarationCache: cache, ignoreBaseline: o.noBaseline, retainSyntax: 'none' });
     mark('cache-save');
     cache?.save();
     mark('output');
@@ -682,7 +787,75 @@ async function run(argv: string[]): Promise<number> {
 // Exported for tests; the list of core rules is used by docs generation later.
 export { run, CORE_RULES };
 
-if (require.main === module) {
+/** Commands that read the whole project and can run out of heap on very large exports. */
+const HEAVY_COMMANDS = new Set(['check', 'build', 'watch', 'baseline', 'rebuild']);
+const heapLimitMb = () => Math.round(getHeapStatistics().heap_size_limit / 1048576);
+/** The old-space limit as set (--max-old-space-size in the arguments or NODE_OPTIONS), else V8's limit. */
+function configuredHeapMb(): number {
+  // NODE_OPTIONS first: flags on the command line win
+  const flags = [...(process.env.NODE_OPTIONS ?? '').split(/\s+/), ...process.execArgv];
+  let set: number | undefined;
+  for (const f of flags) {
+    const m = /^--max[-_]old[-_]space[-_]size=(\d+)$/.exec(f);
+    if (m) set = Number(m[1]);
+  }
+  return set ?? heapLimitMb();
+}
+
+/**
+ * Runs the command in a child process and turns a V8 heap abort (exit 134, no output) into a
+ * readable message and exit code 5 (0.3.10, B3). Since 0.3.11 the V8 trace is not passed on, the
+ * message names the limit as set, and JSON output gets a status object. CALCHECK_SUPERVISED=0 runs
+ * in-process.
+ */
+function supervise(args: string[]): void {
+  const child = spawn(process.execPath, [...process.execArgv, __filename, ...args], { stdio: ['inherit', 'inherit', 'pipe'], env: { ...process.env, CALCHECK_SUPERVISED: '0' } });
+  const forward = (sig: NodeJS.Signals) => () => child.kill(sig);
+  process.on('SIGINT', forward('SIGINT'));
+  process.on('SIGTERM', forward('SIGTERM'));
+  // stderr passes through line by line; from the first line of a V8 fatal-error report on it is held back
+  let pending = '';
+  let held: string[] | undefined;
+  const v8Start = /^(<--- Last few GCs --->|FATAL ERROR:|#\s*Fatal (javascript|process) OOM)/;
+  child.stderr!.setEncoding('utf8');
+  child.stderr!.on('data', (chunk: string) => {
+    pending += chunk;
+    let i: number;
+    while ((i = pending.indexOf('\n')) >= 0) {
+      const line = pending.slice(0, i + 1);
+      pending = pending.slice(i + 1);
+      if (!held && v8Start.test(line.trim())) held = [];
+      if (held) held.push(line);
+      else process.stderr.write(line);
+    }
+  });
+  child.on('exit', (code, signal) => {
+    const aborted = signal === 'SIGABRT' || code === 134 || code === 3221226505;
+    if (pending && !held) process.stderr.write(pending);
+    if (aborted && held) {
+      const limit = configuredHeapMb();
+      process.stderr.write(
+        `calcheck: out of memory: the JavaScript heap limit (${limit} MB) was reached. Raise it, e.g. ` +
+          `NODE_OPTIONS=--max-old-space-size=${Math.max(2048, limit * 2)}, or check fewer files ('calcheck doctor' gives a rough estimate of the need).\n`,
+      );
+      if (args.includes('--format') && args[args.indexOf('--format') + 1] === 'json') {
+        process.stdout.write(JSON.stringify({ schemaVersion: 1, command: args[0], status: 'out-of-memory', heapLimitMb: limit, toolVersion: TOOL_VERSION }, null, 2) + '\n');
+      }
+      process.exitCode = EXIT.outOfMemory;
+      return;
+    }
+    if (held) process.stderr.write(held.join('') + pending);
+    process.exitCode = code ?? (signal ? 128 + 2 : EXIT.toolError);
+  });
+  child.on('error', (e) => {
+    process.stderr.write(`calcheck: could not start the analysis process: ${e.message}\n`);
+    process.exitCode = EXIT.toolError;
+  });
+}
+
+if (require.main === module && process.env.CALCHECK_SUPERVISED !== '0' && HEAVY_COMMANDS.has(process.argv[2] ?? '')) {
+  supervise(process.argv.slice(2));
+} else if (require.main === module) {
   run(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;

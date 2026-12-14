@@ -62,6 +62,9 @@ export interface ElementSymbol {
   section: string;
   /** Static object reference of the element (DataItemTable, SourceTable, RunObject, ...). */
   objectRef?: { type: ObjectType; id?: number; name?: string };
+  /** Query columns and filters: DataSource and Method (Sum, Count, ...) for columns without a name (0.3.9, B9). */
+  dataSource?: string;
+  method?: string;
   location: Location;
 }
 

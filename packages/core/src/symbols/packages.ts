@@ -188,7 +188,8 @@ export function writePackages(input: WritePackagesInput): WritePackagesResult {
     if (!existsSync(genDir)) {
       mkdirSync(staging, { recursive: true });
       const pkg: SymbolPackage = { schemaVersion: PACKAGE_SCHEMA_VERSION, semanticHash, targetProfile: input.targetProfile, objects };
-      writeFileSync(path.join(staging, 'symbols.json'), stableStringify(pkg, 1) + '\n');
+      // compact: indentation made up about half of 355 MB on a 9100-object export (0.3.5)
+      writeFileSync(path.join(staging, 'symbols.json'), stableStringify(pkg) + '\n');
       if (input.signal?.aborted) throw new Error('cancelled');
       mkdirSync(generationsDir, { recursive: true });
       renameSync(staging, genDir);

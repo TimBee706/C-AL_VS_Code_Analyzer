@@ -19,5 +19,6 @@
   "command.configureDefaultBuildTask": "Use calcheck as default build task",
   "config.statusBar": "Show the C/AL project state (profile, limitations) in the status bar.",
   "command.copyCliCommand": "Copy calcheck command line (for agents outside VS Code)",
+  "config.serverMemory": "Heap limit of the language server in MB (Node --max-old-space-size). A lower limit makes the server collect garbage earlier and keeps its memory low on large exports (0.3.10); 0 uses the Node default. Takes effect after a restart of the language server.",
   "config.cliPath": "Put the bundled calcheck CLI on the PATH of integrated terminals, so agents (GitHub Copilot CLI, Claude Code, ...) running there can call `calcheck`. Requires Node.js 22.12 or later."
 }

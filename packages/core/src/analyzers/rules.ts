@@ -4,8 +4,21 @@ import { CalDiagnostic, CORE_RULES, helpUriFor } from './diagnostics';
 export type RuleAction = 'Error' | 'Warning' | 'Info' | 'Hidden' | 'None';
 export const RULE_ACTIONS: readonly RuleAction[] = ['Error', 'Warning', 'Info', 'Hidden', 'None'];
 
-export type Preset = 'legacy-safe' | 'recommended' | 'strict';
-export const PRESETS: readonly Preset[] = ['legacy-safe', 'recommended', 'strict'];
+export type Preset = 'legacy-safe' | 'recommended' | 'strict' | 'gate-strict';
+export const PRESETS: readonly Preset[] = ['legacy-safe', 'recommended', 'strict', 'gate-strict'];
+
+/**
+ * Core rules raised by a preset (0.3.9, Timo's decision on B5): `gate-strict` is for gates (agents,
+ * CI) and makes undeclared names errors; the cops stay as in `legacy-safe`.
+ */
+export const PRESET_CORE_ACTIONS: Readonly<Partial<Record<Preset, Readonly<Record<string, RuleAction>>>>> = {
+  'gate-strict': { CAL0115: 'Error', CAL0116: 'Error' },
+};
+
+/** Preset whose cop actions apply (`gate-strict` keeps the cops of `legacy-safe`). */
+export function copPreset(p: Preset): Exclude<Preset, 'gate-strict'> {
+  return p === 'gate-strict' ? 'legacy-safe' : p;
+}
 
 export type AnalyzerName = 'CALCodeCop' | 'CALQualityCop' | 'CALCompatibilityCop' | 'CALUICop';
 export const KNOWN_ANALYZERS: readonly AnalyzerName[] = ['CALCodeCop', 'CALQualityCop', 'CALCompatibilityCop', 'CALUICop'];
@@ -18,7 +31,7 @@ export interface CopRule {
   title: string;
   description: string;
   /** Action per preset; the product default is the `legacy-safe` action (ANA-010). */
-  actions: Record<Preset, RuleAction>;
+  actions: Record<Exclude<Preset, 'gate-strict'>, RuleAction>;
   /** Profiles the rule applies to; all RTC profiles unless stated. */
   profiles: 'all';
   confidence: CalDiagnostic['confidence'];

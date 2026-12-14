@@ -98,6 +98,7 @@ export type Statement =
   | WhileStmt
   | RepeatStmt
   | ForStmt
+  | ForEachStmt
   | WithStmt
   | ExitStmt
   | EmptyStmt
@@ -157,6 +158,14 @@ export interface ForStmt extends Span {
   from: Expression;
   direction: 'to' | 'downto';
   to: Expression;
+  body?: Statement;
+}
+
+/** `FOREACH Element IN Collection DO Statement` (NAV 2016 and later, .NET collections). */
+export interface ForEachStmt extends Span {
+  kind: 'foreach';
+  variable: Expression;
+  collection: Expression;
   body?: Statement;
 }
 
