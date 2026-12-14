@@ -117,8 +117,9 @@ describe('0.3.10 findings of the 0.3.9 run', () => {
     expect(found(a, 'COD50003.txt')).toEqual([
       'CAL0119: A value of type Record 50000 cannot be assigned to TEXT[30].',
       "CAL0120: 'FINDSET' cannot be called on a value of type BOOLEAN; this type has no methods.",
-      'CAL0119: A value of type CODE[20] cannot be compared with a value of type BOOLEAN.',
-      'CAL0119: A value of type TEXT cannot be assigned to BOOLEAN.',
+      // since 0.3.11 (B22) simple-type pairs are an unconfirmed info
+      'CAL0122: A value of type CODE[20] is probably not comparable with a value of type BOOLEAN (unconfirmed conversion rule).',
+      'CAL0122: A value of type TEXT is probably not assigned to BOOLEAN (unconfirmed conversion rule).',
     ]);
   });
 

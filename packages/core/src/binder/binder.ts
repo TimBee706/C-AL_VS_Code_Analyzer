@@ -871,7 +871,11 @@ export class Binder {
     if (global) return this.varRef(id, global, 'global');
     // 4. implicit variables (Rec, xRec, CurrFieldNo)
     const implicit = scope.implicit.get(upper);
-    if (implicit) return this.varRef(id, implicit, 'implicit');
+    // A field of the current record wins over a data item (record) of the same name: in a data item
+    // trigger "Field 4" is the field, not the data item on the table named Field 4 (0.3.11, B21)
+    const fieldWins =
+      implicit?.type.kind === 'record' && !!scope.implicitRecord?.table && lookups(scope.implicitRecord.table).fields.has(upper) && upper !== 'REC' && upper !== 'XREC';
+    if (implicit && !fieldWins) return this.varRef(id, implicit, 'implicit');
     // 5. implicit record of a table (fields, table procedures, record methods). Outside tables an own
     // procedure wins over a method or procedure of the implicit record of the same name (codeunit with
     // TableNo: LOCAL PROCEDURE Reset(VAR ...) vs Rec.RESET, 0.3.4); fields still win.
@@ -1463,12 +1467,22 @@ export class Binder {
     const a = typeCategory(target);
     const b = typeCategory(value.type);
     if (!a || !b) return;
-    let bad = a !== b && !(DATE_TIME.has(a) && DATE_TIME.has(b) && (a === 'datetime' || b === 'datetime'));
-    if (!bad && a === 'record' && target.kind === 'record' && value.type.kind === 'record') {
-      bad = target.tableId !== undefined && value.type.tableId !== undefined && target.tableId !== value.type.tableId;
+    const what = `${to ? `passed to ${to} of type` : 'assigned to'} ${formatType(target)}`;
+    // records: certain (CAL0119, warning)
+    if (a === 'record' || b === 'record') {
+      let bad = a !== b;
+      if (!bad && target.kind === 'record' && value.type.kind === 'record') {
+        bad = target.tableId !== undefined && value.type.tableId !== undefined && target.tableId !== value.type.tableId;
+      }
+      if (bad) this.report('CAL0119', 'warning', 'core', `A value of type ${formatType(value.type)} cannot be ${what}.`, expr);
+      return;
     }
-    if (!bad) return;
-    this.report('CAL0119', 'warning', 'core', `A value of type ${formatType(value.type)} cannot be ${to ? `passed to ${to} of type` : 'assigned to'} ${formatType(target)}.`, expr);
+    // simple types: C/SIDE converts more than documented (Integer to Code compiles in a productive
+    // NAV 2018 object, B22 of the 0.3.10 run). Values assigned to Text/Code are not checked; the other
+    // pairs are an unconfirmed info (CAL0122) until checked against C/SIDE.
+    if (a === b || a === 'text') return;
+    if (DATE_TIME.has(a) && DATE_TIME.has(b) && (a === 'datetime' || b === 'datetime')) return;
+    this.report('CAL0122', 'info', 'core', `A value of type ${formatType(value.type)} is probably not ${what} (unconfirmed conversion rule).`, expr, 'heuristic');
   }
 
   /** `Rec.Code = TRUE`, `Flag <> 'x'`, `Rec = 1`: only Boolean and record comparisons (B7). */
@@ -1476,8 +1490,12 @@ export class Binder {
     const a = typeCategory(left.type);
     const b = typeCategory(right.type);
     if (!a || !b || a === b) return;
-    if (a !== 'boolean' && b !== 'boolean' && a !== 'record' && b !== 'record') return;
-    this.report('CAL0119', 'warning', 'core', `A value of type ${formatType(left.type)} cannot be compared with a value of type ${formatType(right.type)}.`, e);
+    if (a === 'record' || b === 'record') {
+      this.report('CAL0119', 'warning', 'core', `A value of type ${formatType(left.type)} cannot be compared with a value of type ${formatType(right.type)}.`, e);
+      return;
+    }
+    if (a !== 'boolean' && b !== 'boolean') return;
+    this.report('CAL0122', 'info', 'core', `A value of type ${formatType(left.type)} is probably not comparable with a value of type ${formatType(right.type)} (unconfirmed conversion rule).`, e, 'heuristic');
   }
 
   /** Literal assigned to an incompatible simple type, or a text literal longer than the target. */
@@ -1531,7 +1549,12 @@ export class Binder {
       return { type: UNKNOWN, target };
     }
     // Qry.Code after Qry.READ: the value of a column (0.3.5)
-    if (t.objectType === 'Query' && obj && this.queryColumn(obj, member.name)) return { type: UNKNOWN };
+    const column = t.objectType === 'Query' && obj ? this.queryColumn(obj, member.name) : false;
+    if (column === 'ambiguous') {
+      this.report('CAL0121', 'warning', 'core', `'${member.name}' matches more than one unnamed column of Query ${obj!.id} "${obj!.name}" (names derived from DataSource); give the columns a name.`, member);
+      return { type: UNKNOWN };
+    }
+    if (column) return { type: UNKNOWN };
     // all columns of the query are known: an unknown member is a mistake, not a boundary (0.3.10, B20)
     if (t.objectType === 'Query' && obj && obj.extraction === 'complete' && !member.quoted) {
       this.report('CAL0121', 'warning', 'core', `'${member.name}' is neither a column nor a procedure of Query ${obj.id} "${obj.name}", nor a Query method.`, member);
@@ -1632,16 +1655,19 @@ export class Binder {
   }
 
   /** Column, filter or data item of a query by name (case-insensitive). */
-  private queryColumn(query: ObjectSymbol, name: string): boolean {
+  private queryColumn(query: ObjectSymbol, name: string): boolean | 'ambiguous' {
     const upper = name.toUpperCase();
     // A column without a name is addressed by a name derived from its DataSource (and Method):
     // spaces and special characters become '_' ("Field 4" -> Field_4, Sum of "Amount (LCY)" ->
     // Sum_Amount_LCY). The exact rule is not documented, so letters and digits are compared (B9).
     const alnum = (x: string) => x.toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
     const key = alnum(name);
-    return query.elements.some(
-      (el) => el.name?.toUpperCase() === upper || (!el.name?.trim() && !!el.dataSource && (alnum(el.dataSource) === key || (!!el.method && alnum(el.method + el.dataSource) === key))),
-    );
+    if (query.elements.some((el) => el.name?.toUpperCase() === upper)) return true;
+    const derived = query.elements.filter((el) => !el.name?.trim() && !!el.dataSource && (alnum(el.dataSource) === key || (!!el.method && alnum(el.method + el.dataSource) === key)));
+    // two unnamed columns that differ only in special characters ("Field 4", "Field-4"): which one
+    // is meant cannot be told from the names (0.3.11, B20)
+    if (derived.length > 1) return 'ambiguous';
+    return derived.length === 1;
   }
 
   /** Field-name argument of SETRANGE/TESTFIELD/... (LNG-009). */

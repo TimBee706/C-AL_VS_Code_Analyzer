@@ -130,11 +130,19 @@ same as `Gate failed: …`.
 | `2` | Configuration, I/O or tool error (`calconfig.json`, ruleset, unknown `--files`, `sources.include` matches no file, `analysis.baseline` file missing, no `calconfig.json` with `--require-config`). | Fix the configuration; **not** the C/AL code. `calcheck doctor` helps. |
 | `3` | Blocked policy action (e.g. output folder not owned by the tool). | Check the paths. |
 | `4` | Cancelled or `--timeout` reached. | Re-run, longer timeout. |
-| `5` | Out of memory: the JavaScript heap limit was reached (since 0.3.10; before, Node ended with `134` and no message). The C/AL code was not judged. | Raise the limit, e.g. `NODE_OPTIONS=--max-old-space-size=2048`. `calcheck doctor` prints the limit and the estimated need (about 3 × the source size + 100 MB for a run without cache; 250 MB of sources ran with 700 MB, not with 450 MB). |
+| `5` | Out of memory: the JavaScript heap limit was reached (since 0.3.10; before, Node ended with `134` and no message). The C/AL code was not judged. | Raise the limit, e.g. `NODE_OPTIONS=--max-old-space-size=2048`. `calcheck doctor` prints the limit and a rough estimate of the need (about 2.5 × the source size + 100 MB for a run without cache; 250 MB of sources ran with 700 MB, not with 450 MB). |
 
 `check`, `build`, `rebuild`, `baseline` and `watch` run the analysis in a child process so that an
-out-of-memory abort can be reported as exit `5`; Node still prints its own memory trace before the
-calcheck message. `CALCHECK_SUPERVISED=0` runs in one process (exit `134` on out of memory).
+out-of-memory abort can be reported as exit `5`. Since 0.3.11 the memory trace of Node is held back;
+calcheck prints one line with the heap limit in force (from `--max-old-space-size` on the command
+line, else from `NODE_OPTIONS`, else the Node default) and the suggested larger value. With
+`--format json` stdout carries a status object instead of an empty output:
+
+```json
+{ "schemaVersion": 1, "command": "check", "status": "out-of-memory", "heapLimitMb": 450, "toolVersion": "0.3.11" }
+```
+
+`CALCHECK_SUPERVISED=0` runs in one process (exit `134` on out of memory, no status object).
 
 ### Gates: the `gate-strict` preset (0.3.9)
 

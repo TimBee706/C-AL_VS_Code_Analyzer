@@ -59,6 +59,37 @@ No NAV database, no NAV installation and no network connection are needed.
 
 Agent guide with ready-to-paste instructions: [docs/agents.md](https://github.com/TimBee706/C-AL_VS_Code_Analyzer/blob/main/docs/agents.md) ·
 CLI reference: [docs/cli.md](https://github.com/TimBee706/C-AL_VS_Code_Analyzer/blob/main/docs/cli.md).
+The same documents ship inside the extension and the npm package (folder `docs/`: `cli.md`,
+`agents.md`, `rules/core.md`, `rules/cops.md`), so they can be read offline.
+
+## calcheck as a gate (agents, CI)
+
+```bash
+calcheck init --target NAV2018 --preset gate-strict   # once: calconfig.json for a gate
+calcheck check --files <changed files> --format json --require-config
+```
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Passed (warnings allowed unless `--warnings-as-errors`). |
+| `1` | Errors in the C/AL code: fix the findings. |
+| `2` | Configuration, I/O or tool error (not the C/AL code); `calcheck doctor` helps. |
+| `3` | Blocked action (e.g. output folder not owned by the tool). |
+| `4` | Cancelled or `--timeout` reached. |
+| `5` | Out of memory: the heap limit was reached, the code was not judged. With `--format json` stdout carries `{"status": "out-of-memory", "heapLimitMb": …}`. |
+
+* **Errors and warnings.** Only errors fail the gate. New checks start as warnings, checks that rest
+  on an uncertain model as info. `gate-strict` turns undeclared names (`CAL0115`/`CAL0116`) into
+  errors; the default `legacy-safe` keeps them warnings. `--warnings-as-errors` fails on any warning.
+* **Memory.** A run without cache needs roughly 2.5 × the source size + 100 MB of heap (250 MB of
+  sources: about 700 MB). Raise it with `NODE_OPTIONS=--max-old-space-size=2048`; `calcheck doctor`
+  shows the limit in force. The language server has its own limit
+  (`calWorkbench.languageServer.maxMemoryMB`).
+* **Cache.** `.calbuild/cache` makes later runs fast (a changed file in a 9000-file export: about a
+  second). It may be copied or restored in CI; the path of the project does not matter. A file counts
+  as unchanged when size, modification and change time match; `--no-cache` forces a full run.
+* **Not modelled yet.** Some attributes of the export (e.g. `[TryFunction]`) and the DotNet, TestPage
+  and CurrPage models are incomplete; such names end up as info or as warnings, not as errors.
 
 ## Commands
 

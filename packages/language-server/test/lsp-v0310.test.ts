@@ -42,7 +42,7 @@ describe('language server 0.3.10: cold start publishes open files first', () => 
     for (let i = 0; i < 400 && !events.includes('finished'); i++) await new Promise((res) => setTimeout(res, 25));
     expect(events[0]).toBe('open-file');
     expect(events).toContain('finished');
-    expect(logs.some((l) => l.includes('open files checked first'))).toBe(true);
+    expect(logs.some((l) => l.includes('checked first'))).toBe(true);
     expect(existsSync(path.join(root, '.calbuild', 'cache', 'declarations.json'))).toBe(true);
   });
 });

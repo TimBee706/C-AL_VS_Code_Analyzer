@@ -174,21 +174,22 @@ class Project {
         this.declCacheKey = key;
         this.lastCacheSave = 0;
       }
-      const run = (only?: string[]) =>
-        analyzeProject({ root: this.root, loaded, overlays: ov, signal: controller.signal, uriFor, parseCache: this.parseCache, declarationCache: this.declCache, retainSyntax: 'overlays', only });
-      // Cold start without a cache (0.3.10, B17): check the open files first and publish their
-      // diagnostics; the declarations read for that run are cached, so the full run that follows
-      // does not extract them again.
-      if (!this.current && this.declCache.size === 0 && ov.size > 0) {
-        // (not kept as the current analysis: two project indexes at once would double the peak)
-        const first = await run([...ov.values()].map((o) => URI.parse(o.uri).fsPath));
-        if (myGeneration !== this.generation) return;
-        this.publish(first, new Map([...ov.values()].map((o) => [o.uri, o.version])), new Set(first.files.filter((f) => f.checked).map((f) => f.file.uri)));
-        log(`${this.root}: open files checked first in ${Date.now() - started} ms (no declaration cache yet)`);
-        // the declarations are on disk before the long bind run (a restart does not start from zero)
-        this.saveCache();
-      }
-      analysis = await run();
+      // Open documents are bound first; on the first run (no results yet, e.g. no cache: about a
+      // minute on 9000 files) their findings are published as soon as they are known (0.3.11, B17/B23).
+      // The list is taken when binding starts, so documents opened after the run began count too.
+      const early = !this.current;
+      analysis = await analyzeProject({
+        root: this.root,
+        loaded,
+        overlays: ov,
+        signal: controller.signal,
+        uriFor,
+        parseCache: this.parseCache,
+        declarationCache: this.declCache,
+        retainSyntax: 'overlays',
+        bindFirst: () => this.openPaths(),
+        onFileChecked: early ? (fa, diags) => this.publishEarly(fa, diags, myGeneration) : undefined,
+      });
     } catch (e) {
       if (controller.signal.aborted) return;
       log(`analysis of ${this.root} failed: ${(e as Error).stack ?? e}`);
@@ -207,6 +208,28 @@ class Project {
     log(
       `${this.root}: ${analysis.coverage.filesDiscovered} files, ${analysis.coverage.objectsIndexed} objects in ${Date.now() - started} ms, ${this.parseCache.hits - hitsBefore} parses reused (snapshot ${analysis.snapshotId}, coverage ${analysis.coverage.status})`,
     );
+  }
+
+  /** Paths of the open documents of this project. */
+  private openPaths(): string[] {
+    const out: string[] = [];
+    for (const doc of documents.all()) {
+      const u = URI.parse(doc.uri);
+      if (u.scheme === 'file' && projectFor(u.fsPath) === this) out.push(u.fsPath);
+    }
+    return out;
+  }
+
+  /** Findings of an open document during the first run, if the analysed text is the document's text. */
+  private publishEarly(fa: FileAnalysis, diags: CalDiagnostic[], generation: number): void {
+    if (generation !== this.generation || !fa.file.path) return;
+    const doc = documents.all().find((d) => URI.parse(d.uri).scheme === 'file' && pathKey(URI.parse(d.uri).fsPath) === pathKey(fa.file.path!));
+    if (!doc || doc.getText() !== fa.file.text) return;
+    const diagnostics = diags.map(toLspDiagnostic).filter((d): d is Diagnostic => !!d);
+    connection.sendDiagnostics({ uri: doc.uri, diagnostics, version: doc.version });
+    this.sent.set(doc.uri, `${doc.version}|${JSON.stringify(diagnostics)}`);
+    this.published.add(doc.uri);
+    log(`${this.root}: ${path.basename(fa.file.path)} checked first (${diags.length} finding(s)) while the project is analysed`);
   }
 
   saveCache(): void {

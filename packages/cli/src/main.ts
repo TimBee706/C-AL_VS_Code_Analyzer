@@ -450,12 +450,12 @@ function doctor(o: Options): number {
         // unreadable files are reported by check
       }
     }
-    const need = Math.max(256, Math.ceil((bytes / 1048576) * 3 + 100));
-    const limit = heapLimitMb();
+    const need = Math.max(256, Math.ceil((bytes / 1048576) * 2.5 + 100));
+    const limit = configuredHeapMb();
     add(
       'memory',
       limit >= need ? 'ok' : 'warning',
-      `JavaScript heap limit ${limit} MB; a run without cache on ${Math.round(bytes / 1048576)} MB of sources needs about ${need} MB${limit >= need ? '' : ` (raise it with NODE_OPTIONS=--max-old-space-size=${Math.ceil(need / 256) * 256})`}.`,
+      `JavaScript heap limit ${limit} MB; rough estimate for a run without cache on ${Math.round(bytes / 1048576)} MB of sources: ${need} MB (250 MB of sources ran with 700 MB)${limit >= need ? '' : ` (raise it with NODE_OPTIONS=--max-old-space-size=${Math.ceil(need / 256) * 256})`}.`,
     );
     const sample = discovered.files.slice(0, 200);
     const suspicious = sample.filter((f) => {
@@ -790,26 +790,61 @@ export { run, CORE_RULES };
 /** Commands that read the whole project and can run out of heap on very large exports. */
 const HEAVY_COMMANDS = new Set(['check', 'build', 'watch', 'baseline', 'rebuild']);
 const heapLimitMb = () => Math.round(getHeapStatistics().heap_size_limit / 1048576);
+/** The old-space limit as set (--max-old-space-size in the arguments or NODE_OPTIONS), else V8's limit. */
+function configuredHeapMb(): number {
+  // NODE_OPTIONS first: flags on the command line win
+  const flags = [...(process.env.NODE_OPTIONS ?? '').split(/\s+/), ...process.execArgv];
+  let set: number | undefined;
+  for (const f of flags) {
+    const m = /^--max[-_]old[-_]space[-_]size=(\d+)$/.exec(f);
+    if (m) set = Number(m[1]);
+  }
+  return set ?? heapLimitMb();
+}
 
 /**
  * Runs the command in a child process and turns a V8 heap abort (exit 134, no output) into a
- * readable message and exit code 5 (0.3.10, B3). CALCHECK_SUPERVISED=0 runs in-process.
+ * readable message and exit code 5 (0.3.10, B3). Since 0.3.11 the V8 trace is not passed on, the
+ * message names the limit as set, and JSON output gets a status object. CALCHECK_SUPERVISED=0 runs
+ * in-process.
  */
 function supervise(args: string[]): void {
-  const child = spawn(process.execPath, [...process.execArgv, __filename, ...args], { stdio: 'inherit', env: { ...process.env, CALCHECK_SUPERVISED: '0' } });
+  const child = spawn(process.execPath, [...process.execArgv, __filename, ...args], { stdio: ['inherit', 'inherit', 'pipe'], env: { ...process.env, CALCHECK_SUPERVISED: '0' } });
   const forward = (sig: NodeJS.Signals) => () => child.kill(sig);
   process.on('SIGINT', forward('SIGINT'));
   process.on('SIGTERM', forward('SIGTERM'));
+  // stderr passes through line by line; from the first line of a V8 fatal-error report on it is held back
+  let pending = '';
+  let held: string[] | undefined;
+  const v8Start = /^(<--- Last few GCs --->|FATAL ERROR:|#\s*Fatal (javascript|process) OOM)/;
+  child.stderr!.setEncoding('utf8');
+  child.stderr!.on('data', (chunk: string) => {
+    pending += chunk;
+    let i: number;
+    while ((i = pending.indexOf('\n')) >= 0) {
+      const line = pending.slice(0, i + 1);
+      pending = pending.slice(i + 1);
+      if (!held && v8Start.test(line.trim())) held = [];
+      if (held) held.push(line);
+      else process.stderr.write(line);
+    }
+  });
   child.on('exit', (code, signal) => {
     const aborted = signal === 'SIGABRT' || code === 134 || code === 3221226505;
-    if (aborted) {
+    if (pending && !held) process.stderr.write(pending);
+    if (aborted && held) {
+      const limit = configuredHeapMb();
       process.stderr.write(
-        `calcheck: out of memory: the JavaScript heap limit of ${heapLimitMb()} MB was reached. Raise it, e.g. ` +
-          `NODE_OPTIONS=--max-old-space-size=4096, or check fewer files ('calcheck doctor' estimates the need).\n`,
+        `calcheck: out of memory: the JavaScript heap limit (${limit} MB) was reached. Raise it, e.g. ` +
+          `NODE_OPTIONS=--max-old-space-size=${Math.max(2048, limit * 2)}, or check fewer files ('calcheck doctor' gives a rough estimate of the need).\n`,
       );
+      if (args.includes('--format') && args[args.indexOf('--format') + 1] === 'json') {
+        process.stdout.write(JSON.stringify({ schemaVersion: 1, command: args[0], status: 'out-of-memory', heapLimitMb: limit, toolVersion: TOOL_VERSION }, null, 2) + '\n');
+      }
       process.exitCode = EXIT.outOfMemory;
       return;
     }
+    if (held) process.stderr.write(held.join('') + pending);
     process.exitCode = code ?? (signal ? 128 + 2 : EXIT.toolError);
   });
   child.on('error', (e) => {

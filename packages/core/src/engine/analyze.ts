@@ -128,6 +128,13 @@ export interface AnalyzeOptions {
    * `bindFiles` (find references).
    */
   retainSyntax?: 'all' | 'overlays' | 'none';
+  /**
+   * Files (absolute paths) to bind before all others, asked for when binding starts (language server:
+   * the open documents, 0.3.11, B17/B23). With `onFileChecked` their findings are known early.
+   */
+  bindFirst?: () => Iterable<string>;
+  /** Called after each file of `bindFirst` is bound, with its findings after rule actions (not the final, sorted list). */
+  onFileChecked?: (file: FileAnalysis, diagnostics: CalDiagnostic[]) => void;
 }
 
 /** Drops the syntax tree, binding and decoded text of a file (they are rebuilt on demand). */
@@ -725,7 +732,10 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
     return d;
   };
   let bound = 0;
-  for (const fa of files as Pending[]) {
+  const first = opts.bindFirst ? new Set([...opts.bindFirst()].map((f) => pathKey(f))) : undefined;
+  const isFirst = (fa: FileAnalysis) => !!first && !!fa.file.path && first.has(pathKey(fa.file.path));
+  const order = first?.size ? [...files.filter(isFirst), ...files.filter((f) => !isFirst(f))] : files;
+  for (const fa of order as Pending[]) {
     checkCancelled(opts.signal);
     const sym = fa.objects[0];
     if (fa.reparse && fa.checked && fa.objects.length === 1) {
@@ -768,6 +778,7 @@ export async function analyzeProject(opts: AnalyzeOptions): Promise<ProjectAnaly
       fa.cov = computeCov(fa);
       fa.covDetail = computeDetail(fa);
     }
+    if (opts.onFileChecked && isFirst(fa) && fa.checked) opts.onFileChecked(fa, applyRuleActions(dedupeDiagnostics(fa.diagnostics), ruleById));
     if (retain === 'none' || (retain === 'overlays' && !fa.file.overlay)) releaseSyntax(fa);
   }
   opts.onProgress?.({ phase: 'bind', done: bound, total: index.size });

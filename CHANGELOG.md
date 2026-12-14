@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.3.11 — Preview (14.12.2026)
+
+Testbericht zu 0.3.10 am NAV-2016/2018-Export: B16 und B2 bestätigt behoben, vier neue False
+Positives bzw. Verdachtsfälle von `CAL0119` (B21, B22). Alle Tests nutzen die synthetischen
+Beispiele aus dem Bericht.
+
+**Wichtig für JSON-Konsumenten (seit 0.3.5):** `--format json` enthält Infos nur mit `--show-info`.
+
+**Typprüfung (B21, B22)**
+- B21: Im Trigger eines Datenelements gewinnt ein Feld des aktuellen Records vor einem Datenelement
+  gleichen Namens (`"Field 4"` ist das Feld, nicht das Datenelement auf Tabelle "Field 4"). Die drei
+  False Positives im Standardbericht entfallen. Ein wirklich zugewiesenes Datenelement bleibt `CAL0119`.
+- B22: `CAL0119` meldet nur noch Record gegen Nicht-Record und Records verschiedener Tabellen.
+  Paare einfacher Typen sind die neue Regel `CAL0122` (Info, konfigurierbar), weil die
+  Konvertierungsregeln von C/SIDE nicht bestätigt sind. Gar nicht mehr gemeldet: Zahl, Datum, Zeit
+  oder Boolean an Text/Code (C/SIDE formatiert), Integer↔Decimal, Date/Time↔DateTime.
+
+**Query-Spalten (B20)**
+- Zwei Spalten ohne Namen, die sich nur in Sonderzeichen unterscheiden (`Field 4`, `Field-4`), sind
+  über `Qry.Field_4` nicht unterscheidbar. Das meldet `CAL0121` jetzt als mehrdeutig („give the
+  columns a name“) statt eine der beiden zu nehmen.
+
+**Language Server (B23, B17)**
+- Die zuerst geprüften Dateien sind jetzt die Dateien, die beim Start des Bindens geöffnet sind,
+  auch wenn VS Code `didOpen` erst nach `initialized` schickt (das ist der Normalfall). Es gibt nur
+  noch einen Lauf statt zwei: die offene Datei wird zuerst gebunden und sofort veröffentlicht, der Rest
+  folgt im selben Lauf. Synthetisch (9000 Dateien, 227 MB): erste Diagnose nach 20 s, Gesamtzeit
+  71 s gegenüber 68 s ohne offene Datei (0.3.10: zweiter Lauf, mehr Gesamtzeit).
+- Log: `<Datei> checked first (n finding(s)) while the project is analysed`.
+
+**Speicher (B3)**
+- Bei `Exit 5` hält calcheck den Speicher-Trace von Node zurück und gibt eine Zeile mit der wirklich
+  geltenden Heap-Grenze aus (`--max-old-space-size` der Kommandozeile vor `NODE_OPTIONS`) und dem
+  Vorschlag für einen größeren Wert.
+- `--format json` schreibt bei `Exit 5` ein Statusobjekt auf stdout:
+  `{"schemaVersion":1,"command":"check","status":"out-of-memory","heapLimitMb":…,"toolVersion":…}`.
+- `calcheck doctor` schätzt den Bedarf jetzt mit 2,5 × Quellgröße + 100 MB und nennt die Schätzung
+  ausdrücklich grob (250 MB Quellen liefen mit 700 MB).
+
+**Dokumentation im Paket (B24)**
+- Die VSIX und das npm-Paket enthalten jetzt `docs/` (`cli.md`, `agents.md`, `rules/core.md`,
+  `rules/cops.md`). Die README der Extension hat neue Abschnitte zu Gate, Exitcodes 0–5, Speicher,
+  Cache in CI und nicht modellierten Teilen.
+
+Plattformmodell `baseline-0.14` (Binder geändert): der erste Lauf nach dem Update bindet neu.
+
 ## 0.3.10 — Preview (13.12.2026)
 
 Testbericht zu 0.3.9 am NAV-2016/2018-Export (9101 Dateien, 250 MB): keine False Positives, 5 neue

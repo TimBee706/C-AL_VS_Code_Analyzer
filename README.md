@@ -46,8 +46,8 @@ calcheck baseline                       # bekannte Altlasten festhalten, danach 
 
 Ausgabe: `Datei(Zeile,Spalte): error CAL0101: Meldung` (wie der Problem-Matcher `$calcheck`).
 Exitcodes: `0` bestanden · `1` Fehler im Code · `2` Konfiguration/I/O · `3` blockierte Aktion ·
-`4` Abbruch/Timeout · `5` zu wenig Speicher (Heap-Grenze; `calcheck doctor` nennt den Bedarf, etwa
-3 × Quellgröße + 100 MB ohne Cache).
+`4` Abbruch/Timeout · `5` zu wenig Speicher (Heap-Grenze; `calcheck doctor` nennt grob den Bedarf, etwa
+2,5 × Quellgröße + 100 MB ohne Cache; mit `--format json` steht ein Statusobjekt auf stdout).
 
 **Als Gate (CI, Agenten):** `calcheck init --preset gate-strict` oder `"analysis": { "preset":
 "gate-strict" }` macht nicht deklarierte Namen (`CAL0115`/`CAL0116`) zu Errors, sodass das Gate
@@ -57,7 +57,7 @@ Der Cache `.calbuild/cache` darf mitkopiert oder in CI wiederhergestellt werden 
 0.3.10).
 
 **Errors und Warnings:** Der Exitcode `1` entsteht nur durch Errors. Neue Prüfungen
-(`CAL0113`–`CAL0121`) kommen zuerst als Warning; Prüfungen, die auf einem unsicheren Modell beruhen
+(`CAL0113`–`CAL0122`) kommen zuerst als Warning; Prüfungen, die auf einem unsicheren Modell beruhen
 (z. B. Namen in Forms, Pages und Reports, deren impliziter Record nicht sicher bekannt ist), nur als
 Info `CAL9001`. Warnings lassen das Gate nur mit `--warnings-as-errors` scheitern oder wenn sie im
 Ruleset auf `Error` gestellt sind. Details je Regel: [Core-Regeln](docs/rules/core.md).
